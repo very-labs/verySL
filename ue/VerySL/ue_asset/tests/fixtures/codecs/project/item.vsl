@@ -1,0 +1,5 @@
+package /game/readers
+ProjectTail : CodecSchema {
+    TargetClass = "/Script/TestModule.Item"
+    ProjectValue : CodecField { Wire = .FloatProperty }
+}

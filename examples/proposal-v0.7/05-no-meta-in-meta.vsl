@@ -1,0 +1,16 @@
+package /demo/pure
+
+#[Doc{
+    text = "HP"
+    i18n = { lang = "zh" }
+    note = { level = 2 }
+}]
+Health : Int = 100
+
+Doc : Type {
+    fields = [
+        { name = "text", type = Text }
+        { name = "i18n", type = I18n }
+        { name = "note", type = Note }
+    ]
+}

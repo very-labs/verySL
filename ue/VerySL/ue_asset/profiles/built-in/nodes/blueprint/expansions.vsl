@@ -1,0 +1,64 @@
+package /ue/nodes/blueprint/expansions
+
+CallSignature : UEGraphExpansion {
+    Source = Function
+    Require = Resolved
+    Reject = ExpandEnumAsExecs
+    Title = Label
+    PatternIf = Pure
+    Pattern = .Pure
+    Pins = [
+        { When = { Not = Pure }, Name = "execute", Direction = .In, Type = exec }
+        { When = { Not = Pure }, Name = "then", Direction = .Out, Type = exec }
+        { Name = "self", Direction = .In, Type = object }
+        { ForEach = .Rows, Name = Row.Name, Direction = Row.Direction, Type = Row.Type, Default = Row.Default }
+    ]
+}
+
+EventSignature : UEGraphExpansion {
+    Source = Function
+    Title = Label
+    Pins = [
+        { Name = "OutputDelegate", Direction = .Out, Type = delegate }
+        { Name = "then", Direction = .Out, Type = exec }
+        { ForEach = .Inputs, Name = Row.Name, Direction = .Out, Type = Row.Type }
+    ]
+}
+
+ReadVariable : UEGraphExpansion {
+    Source = Variable
+    Require = Resolved
+    Title = { Append = Label, Separator = " " }
+    Pins = [
+        { ForEach = .Rows, Name = Row.Name, Direction = .Out, Type = Row.Type }
+        { Name = "self", Direction = .In, Type = object }
+    ]
+}
+
+WriteVariable : UEGraphExpansion {
+    Source = Variable
+    Require = Resolved
+    Title = { Append = Label, Separator = " " }
+    Pins = [
+        { Name = "execute", Direction = .In, Type = exec }
+        { Name = "then", Direction = .Out, Type = exec }
+        { ForEach = .Rows, Name = Row.Name, Direction = .In, Type = Row.Type, Default = Row.Default }
+        { ForEach = .Rows, Name = "Output_Get", Direction = .Out, Type = Row.Type }
+        { Name = "self", Direction = .In, Type = object }
+    ]
+}
+
+ActionTitle : UEGraphExpansion {
+    Source = InputAction
+    Title = Label
+}
+
+FormatArguments : UEGraphExpansion {
+    Source = Arguments
+    Require = Resolved
+    Pins = [
+        { Name = "Format", Direction = .In, Type = text }
+        { Name = "Result", Direction = .Out, Type = text }
+        { ForEach = .Rows, Name = Row.Name, Direction = .In, Type = wildcard }
+    ]
+}

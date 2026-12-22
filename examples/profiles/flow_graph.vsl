@@ -1,0 +1,99 @@
+// Declarative Node Graph / Event Flow Profile (pure .vsl)
+// Demonstrates Traits, Decorators, Record payloads, R2 Preview dynamic ports,
+// multi-round R3 fixpoint expansion with rewire/replace, and R4 Bindings.
+package /std/flow_graph
+
+Executable : Trait {}
+
+HotPath : Type {
+    kind = .decorator
+    target = [.entry]
+}
+
+EventPayload : Type {
+    kind = .record
+    fields = [
+        { name = "Amount", type = float,  required = true }
+        { name = "Source", type = string }
+    ]
+}
+
+EventListener : Type {
+    kind = .node
+    traits = [Executable]
+    fields = [
+        { name = "Topic",   type = string, dir = .in, required = true }
+        { name = "Payload", type = ref,    dir = .in, required = true }
+    ]
+}
+
+TransformNode : Type {
+    kind = .node
+    traits = [Executable]
+    fields = [
+        { name = "Scale", type = float, dir = .in }
+        { name = "Out",   type = float, dir = .out }
+    ]
+}
+
+// Mid-level and low-level lowered ops
+SubscribeOp : Type { kind = .node }
+DispatchOp  : Type { kind = .node }
+EvalOp      : Type { kind = .node }
+
+// R2 Preview: dynamically derive output ports on EventListener from its Payload Record
+DeriveEventPorts : Rule {
+    stage = .R2
+    match = "EventListener"
+    guard = "has_field(Payload)"
+    emit = [
+        { kind = .derive_fields_from, source = "Payload", dir = .out }
+    ]
+}
+
+// R3 Round 1: EventListener -> SubscribeOp + DispatchOp
+ExpandEventListener : Rule {
+    stage = .R3
+    match = "EventListener"
+    emit = [
+        { kind = .emit_node, name = "${.name}_Sub",  type = "SubscribeOp" }
+        { kind = .emit_node, name = "${.name}_Disp", type = "DispatchOp" }
+        { kind = .emit_edge, from = "${.name}_Sub",  to = "${.name}_Disp", edge_kind = .out }
+        { kind = .rewire_out, from = "${.name}_Disp" }
+        { kind = .replace }
+    ]
+}
+
+// R3: TransformNode -> EvalOp
+ExpandTransform : Rule {
+    stage = .R3
+    match = "TransformNode"
+    emit = [
+        { kind = .emit_node,  name = "${.name}_Eval", type = "EvalOp" }
+        { kind = .rewire_in,  to   = "${.name}_Eval" }
+        { kind = .rewire_out, from = "${.name}_Eval" }
+        { kind = .replace }
+    ]
+}
+
+// R4 Declarative Backend Bindings
+BindSubscribe : Binding {
+    op = "SubscribeOp"
+    target = "graph_vm"
+    lower_to = "vm.subscribe"
+    params_map { node = ".name" }
+}
+
+BindDispatch : Binding {
+    op = "DispatchOp"
+    target = "graph_vm"
+    lower_to = "vm.dispatch"
+    params_map { node = ".name" }
+}
+
+BindEval : Binding {
+    op = "EvalOp"
+    target = "graph_vm"
+    lower_to = "vm.eval_transform"
+    params_map { node = ".name" }
+}

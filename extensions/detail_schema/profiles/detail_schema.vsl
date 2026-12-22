@@ -1,0 +1,65 @@
+// Declarative Detail / Inspector Presentation Schema Profile (pure .vsl)
+// Orthogonal to data/wire schemas: overlays UI grouping, labels, ranges, read-only rules,
+// and EditCondition visibility onto any data Type/Class/Struct without mutating it.
+package /vsl/detail
+
+Detail : Type {
+    kind = .decorator
+    target = [.entry]
+    fields = [
+        { name = "display_name",             type = string }
+        { name = "category",                 type = string }
+        { name = "tooltip",                  type = string }
+        { name = "widget",                   type = string }
+        { name = "edit_condition",           type = string }
+        { name = "clamp_min",                type = float64 }
+        { name = "clamp_max",                type = float64 }
+        { name = "ui_min",                   type = float64 }
+        { name = "ui_max",                   type = float64 }
+        { name = "read_only",                type = bool }
+        { name = "edit",                     type = bool }
+        { name = "edit_const",               type = bool }
+        { name = "disable_edit_on_template", type = bool }
+        { name = "disable_edit_on_instance", type = bool }
+        { name = "hidden",                   type = bool }
+        { name = "advanced",                 type = bool }
+    ]
+}
+
+DetailSchema : Type {
+    kind = .node
+    fields = [
+        { name = "TargetType",           type = string, dir = .in, required = true }
+        { name = "ViewName",             type = string, dir = .in }
+        { name = "HideCategories",       type = list,   dir = .in }
+        { name = "AutoExpandCategories", type = list,   dir = .in }
+    ]
+}
+
+DetailGroup : Type {
+    kind = .node
+    fields = [
+        { name = "Title",     type = string, dir = .in, required = true }
+        { name = "Category",  type = string, dir = .in }
+        { name = "Order",     type = int32,  dir = .in }
+        { name = "Collapsed", type = bool,   dir = .in }
+        { name = "Fields",    type = list,   dir = .in }
+    ]
+}
+
+DetailField : Type {
+    kind = .node
+    fields = [
+        { name = "Path",          type = string,  dir = .in, required = true }
+        { name = "DisplayName",   type = string,  dir = .in }
+        { name = "Category",      type = string,  dir = .in }
+        { name = "ToolTip",       type = string,  dir = .in }
+        { name = "Widget",        type = string,  dir = .in }
+        { name = "EditCondition", type = string,  dir = .in }
+        { name = "ClampMin",      type = float64, dir = .in }
+        { name = "ClampMax",      type = float64, dir = .in }
+        { name = "ReadOnly",      type = bool,    dir = .in }
+        { name = "Hidden",        type = bool,    dir = .in }
+        { name = "Advanced",      type = bool,    dir = .in }
+    ]
+}

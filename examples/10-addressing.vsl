@@ -1,0 +1,22 @@
+package /demo/scene
+
+#[!Scene]
+Scene {
+    Items = [
+        Actor { Name = "One" }
+        { Name = "Two" }
+        Actor { Name = "Three" }
+    ]
+    Matrix = [[10, 20], [30, 40]]
+    Single = [{ Value = 5 }]
+    `A#2` = "literal"
+}
+
+Selected = Scene.Items.#2.Name
+Absolute = /demo/scene/Scene/Items/#2/Name
+Cell = Scene.Matrix.#1.#0
+First = Scene.Single.#0.Value
+Literal = Scene.`A#2`
+
+!Scene = [Serializable, !0]
+!0 = [Doc{ text = "Scene example" }]

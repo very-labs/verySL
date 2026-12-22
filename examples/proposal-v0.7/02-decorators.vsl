@@ -1,0 +1,31 @@
+package /demo/decorators
+
+#[Doc{ text = "Health" }, Range{ min = 0, max = 999 }]
+#[!theme, !layout]
+Health : Int = 100
+
+#[Doc{ text = "Panel" }, !uiTheme]
+Panel : Widget {
+    #[Doc{ text = "Title" }]
+    Title : Text = "Settings"
+}
+
+Doc : Type {
+    fields = [ { name = "text", type = Text } ]
+}
+
+Range : Type {
+    fields = [
+        { name = "min", type = Int }
+        { name = "max", type = Int }
+    ]
+}
+
+Theme : Type {
+    base = [Doc]
+    fields = [ { name = "color", type = Color } ]
+}
+
+!theme = [Theme{ text = "Theme", color = "#FF8800" }]
+!layout = [Theme{ text = "Layout", color = "#3366FF" }]
+!uiTheme = [Theme{ text = "UI", color = "#3366FF" }]

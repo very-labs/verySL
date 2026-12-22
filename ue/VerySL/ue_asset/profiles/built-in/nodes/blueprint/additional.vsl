@@ -1,0 +1,209 @@
+package /ue/nodes/blueprint/additional
+
+AddComponent : UEGraphNodeSchema {
+    Class = /Script/BlueprintGraph.K2Node_AddComponent
+    ExecPattern = .Standard
+    Title = "Add Component"
+}
+
+AddComponentByClass : UEGraphNodeSchema {
+    Class = /Script/BlueprintGraph.K2Node_AddComponentByClass
+    ExecPattern = .Standard
+    Title = "Add Component by Class"
+}
+
+CastByteToEnum : UEGraphNodeSchema {
+    Class = /Script/BlueprintGraph.K2Node_CastByteToEnum
+    ExecPattern = .Pure
+    Title = [ { Member = Enum, Prefix = "Byte to Enum " } ]
+}
+
+ClearDelegate : UEGraphNodeSchema {
+    Class = /Script/BlueprintGraph.K2Node_ClearDelegate
+    ExecPattern = .Standard
+    Title = [ { Member = DelegateReference, Field = MemberName, Prefix = "Unbind all Events from " } ]
+}
+
+ConvertAsset : UEGraphNodeSchema {
+    Class = /Script/BlueprintGraph.K2Node_ConvertAsset
+    ExecPattern = .Pure
+    Title = "Resolve Soft Reference"
+}
+
+EaseFunction : UEGraphNodeSchema {
+    Class = /Script/BlueprintGraph.K2Node_EaseFunction
+    ExecPattern = .Pure
+    Title = "Ease"
+}
+
+EnumLiteral : UEGraphNodeSchema {
+    Class = /Script/BlueprintGraph.K2Node_EnumLiteral
+    ExecPattern = .Pure
+    Title = [ { Member = Enum, Prefix = "Literal enum " } ]
+    Pins = [
+        { Name = "Enum", Direction = .In, Type = byte }
+        { Name = "ReturnValue", Direction = .Out, Type = byte }
+    ]
+}
+
+ForEachElementInEnum : UEGraphNodeSchema {
+    Class = /Script/BlueprintGraph.K2Node_ForEachElementInEnum
+    ExecPattern = .Macro
+    Title = "For Each (Enum)"
+}
+
+GenericCreateObject : UEGraphNodeSchema {
+    Class = /Script/BlueprintGraph.K2Node_GenericCreateObject
+    ExecPattern = .Standard
+    Title = "Construct Object from Class"
+}
+
+GetDataTableRow : UEGraphNodeSchema {
+    Class = /Script/BlueprintGraph.K2Node_GetDataTableRow
+    ExecPattern = .Standard
+    Title = "Get Data Table Row"
+    Pins = [
+        { Name = "execute", Direction = .In, Type = exec }
+        { Name = "then", Direction = .Out, Type = exec }
+        { Name = "RowNotFound", Direction = .Out, Type = exec }
+        { Name = "DataTable", Direction = .In, Type = object }
+        { Name = "RowName", Direction = .In, Type = name }
+        { Name = "ReturnValue", Direction = .Out, Type = wildcard }
+    ]
+}
+
+GetEnumeratorNameAsString : UEGraphNodeSchema {
+    Class = /Script/BlueprintGraph.K2Node_GetEnumeratorNameAsString
+    ExecPattern = .Pure
+    Title = "Enum to String"
+}
+
+MapForEach : UEGraphNodeSchema {
+    Class = /Script/BlueprintGraph.K2Node_MapForEach
+    ExecPattern = .Macro
+    Title = "For Each Loop (Map)"
+    Pins = [
+        { Name = "execute", Direction = .In, Type = exec }
+        { Name = "MapPin", Direction = .In, Type = wildcard, Container = .Map, ValueType = wildcard, Passing = .ConstRef }
+        { Name = "BreakPin", Direction = .In, Type = exec }
+        { Name = "then", Direction = .Out, Type = exec }
+        { Name = "KeyPin", Direction = .Out, Type = wildcard }
+        { Name = "ValuePin", Direction = .Out, Type = wildcard }
+        { Name = "CompletedPin", Direction = .Out, Type = exec }
+    ]
+}
+
+MathExpression : UEGraphNodeSchema {
+    Class = /Script/BlueprintGraph.K2Node_MathExpression
+    ExecPattern = .Pure
+    Title = [ { Member = Expression } ]
+}
+
+SetFieldsInStruct : UEGraphNodeSchema {
+    Class = /Script/BlueprintGraph.K2Node_SetFieldsInStruct
+    ExecPattern = .Standard
+    Title = [ { Member = StructType, Prefix = "Set members in " } ]
+}
+
+SetForEach : UEGraphNodeSchema {
+    Class = /Script/BlueprintGraph.K2Node_SetForEach
+    ExecPattern = .Macro
+    Title = "For Each Loop (Set)"
+    Pins = [
+        { Name = "execute", Direction = .In, Type = exec }
+        { Name = "SetPin", Direction = .In, Type = wildcard, Container = .Set, Passing = .ConstRef }
+        { Name = "BreakPin", Direction = .In, Type = exec }
+        { Name = "then", Direction = .Out, Type = exec }
+        { Name = "ValuePin", Direction = .Out, Type = wildcard }
+        { Name = "CompletedPin", Direction = .Out, Type = exec }
+    ]
+}
+
+Tunnel : UEGraphNodeSchema {
+    Class = /Script/BlueprintGraph.K2Node_Tunnel
+    ExecPattern = .PassThrough
+    Title = [ { When = bCanHaveOutputs, Then = "Inputs", Fallback = "Outputs" } ]
+}
+
+VariableSetRef : UEGraphNodeSchema {
+    Class = /Script/BlueprintGraph.K2Node_VariableSetRef
+    ExecPattern = .VariableSet
+    Title = "Set by Ref"
+    Pins = [
+        { Name = "execute", Direction = .In, Type = exec }
+        { Name = "then", Direction = .Out, Type = exec }
+        { Name = "Target", Direction = .In, Type = wildcard, Passing = .Ref }
+        { Name = "Value", Direction = .In, Type = wildcard }
+    ]
+}
+
+InputDebugKey : UEGraphNodeSchema {
+    Class = /Script/InputBlueprintNodes.K2Node_InputDebugKey
+    ExecPattern = .Event
+    Title = [ { Member = InputKey, Field = KeyName } ]
+}
+
+LatentGameplayTaskCall : UEGraphNodeSchema {
+    Class = /Script/GameplayTasksEditor.K2Node_LatentGameplayTaskCall
+    ExecPattern = .LatentMulti
+    Title = [ { Member = ProxyFactoryFunctionName } ]
+}
+
+PlayAnimation : UEGraphNodeSchema {
+    Class = /Script/UMGEditor.K2Node_PlayAnimation
+    ExecPattern = .Standard
+    Title = "Play Animation with Finished event (legacy)"
+}
+
+PlayAnimationTimeRange : UEGraphNodeSchema {
+    Class = /Script/UMGEditor.K2Node_PlayAnimationTimeRange
+    ExecPattern = .Standard
+    Title = "Play Animation Time Range with Finished event (legacy)"
+}
+
+PropertyAccess : UEGraphNodeSchema {
+    Class = /Script/PropertyAccessNode.K2Node_PropertyAccess
+    ExecPattern = .Pure
+    Title = "Property Access"
+}
+
+SwitchGameplayTag : UEGraphNodeSchema {
+    Class = /Script/GameplayTagsEditor.GameplayTagsK2Node_SwitchGameplayTag
+    ExecPattern = .Switch
+    Title = "Switch on Gameplay Tag"
+}
+
+LatentAbilityCall : UEGraphNodeSchema {
+    Class = /Script/GameplayAbilitiesEditor.K2Node_LatentAbilityCall
+    ExecPattern = .LatentMulti
+    Title = [ { Member = ProxyFactoryFunctionName } ]
+}
+
+ListenMessage : UEGraphNodeSchema {
+    Class = /Script/GMPEditor.K2Node_ListenMessage
+    ExecPattern = .Latent
+    Title = [ { PinDefault = EventName, Prefix = "ListenMessage('", Suffix = "')" } ]
+}
+
+NotifyMessage : UEGraphNodeSchema {
+    Class = /Script/GMPEditor.K2Node_NotifyMessage
+    ExecPattern = .Standard
+    Title = [ { PinDefault = EventName, Prefix = "NotifyMessage('", Suffix = "')" } ]
+}
+
+FormatStr : UEGraphNodeSchema {
+    Class = /Script/GMPEditor.K2Node_FormatStr
+    ExecPattern = .Pure
+    Title = "Format String"
+}
+
+MaterialParameterCollection : UEGraphNodeSchema {
+    Class = /Script/BlueprintGraph.K2Node_CallMaterialParameterCollectionFunction
+    Base = /Script/BlueprintGraph.K2Node_CallFunction
+}
+Assignment : UEGraphNodeSchema { Class = /Script/BlueprintGraph.K2Node_AssignmentStatement, ExecPattern = .Assignment }
+TemporaryVariable : UEGraphNodeSchema { Class = /Script/BlueprintGraph.K2Node_TemporaryVariable, ExecPattern = .Pure }
+AxisKeyValue : UEGraphNodeSchema { Class = /Script/BlueprintGraph.K2Node_GetInputAxisKeyValue, ExecPattern = .Pure }
+AxisValue : UEGraphNodeSchema { Class = /Script/BlueprintGraph.K2Node_GetInputAxisValue, ExecPattern = .Pure }
+EditorSubsystem : UEGraphNodeSchema { Class = /Script/BlueprintGraph.K2Node_GetEditorSubsystem, ExecPattern = .Pure }
+EnumEntryCount : UEGraphNodeSchema { Class = /Script/BlueprintGraph.K2Node_GetNumEnumEntries, ExecPattern = .Pure }

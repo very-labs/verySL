@@ -1,0 +1,47 @@
+name: Online replication SDK
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  sdk:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          vcpkg install sqlite3:x64-windows-static
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "CMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" >> $env:GITHUB_ENV
+          "VCPKG_DEFAULT_TRIPLET=x64-windows-static" >> $env:GITHUB_ENV
+      - shell: bash
+        run: |
+          args=()
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            args+=(-DVCPKG_TARGET_TRIPLET=x64-windows-static -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded)
+          fi
+          cmake -S . -B build/online -DCMAKE_BUILD_TYPE=Release -DVSL_BUILD_TESTS=ON -DVSL_BUILD_EXTENSIONS=OFF -DVSL_LONG_TESTS=ON \
+            -DVSL_BUILD_PREDICTION=ON -DVSL_BUILD_LIVE_C=ON -DVSL_BUILD_WINDOW=ON -DVSL_BUILD_STORAGE=ON "${args[@]}"
+          cmake --build build/online --config Release --parallel 3
+          ctest --test-dir build/online -C Release --output-on-failure --no-tests=error -R '^vsl_blob'
+          ctest --test-dir build/online -C Release --output-on-failure --no-tests=error -R '^vsl_(live_c|storage_c|prediction_c|window|window_c|window_cache|journal_faults|persistent|online_stream|projections|store_concurrency)$'
+          ctest --test-dir build/online -C Release -V --no-tests=error -R '^vsl_online_soak(_long)?$'
+          cmake --install build/online --config Release --prefix build/sdk
+          cmake -S tests/online_sdk -B build/consumer -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$GITHUB_WORKSPACE/build/sdk" "${args[@]}"
+          cmake --build build/consumer --config Release --parallel 3
+          ctest --test-dir build/consumer -C Release --output-on-failure
+      - if: runner.os == 'macOS'
+        run: |
+          swiftc -import-objc-header build/sdk/include/vsl/vsl_live_c.h tests/online_sdk/live.swift -Lbuild/sdk/lib \
+            -lvsl_live_c -lvsl_live -lvsl_compose -lvsl_text -lvsl_wire -lvsl_model -lvsl_runtime -lc++ -o build/swift-live
+          build/swift-live
+          swiftc -Ibuild/sdk/include -import-objc-header build/sdk/include/vsl/vsl_window_c.h tests/online_sdk/window.swift \
+            -Lbuild/sdk/lib -lvsl_window_c -lvsl_window_cache -lvsl_window -lvsl_live_c -lvsl_live -lvsl_compose \
+            -lvsl_text -lvsl_wire -lvsl_model -lvsl_runtime -lsqlite3 -lc++ -o build/swift-window
+          build/swift-window

@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.21)
+project(runtime_sdk_smoke LANGUAGES C CXX)
+find_package(verySL CONFIG REQUIRED)
+add_executable(runtime_probe ../cpp/test_runtime.c probe.cpp)
+target_compile_definitions(runtime_probe PRIVATE VSL_RUNTIME_PROBE)
+target_link_libraries(runtime_probe PRIVATE verySL::runtime)

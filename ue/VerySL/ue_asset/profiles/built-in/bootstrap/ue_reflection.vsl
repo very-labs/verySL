@@ -1,0 +1,22 @@
+package /ue/bootstrap/reflection
+
+UEReflection : Type {
+    kind = .node
+    fields = [
+        { name = "Version", type = uint32, dir = .in }
+        { name = "Engine", type = string, dir = .in }
+        { name = "Types", type = list, dir = .in }
+        { name = "Defaults", type = list, dir = .in }
+        { name = "StructDefaults", type = list, dir = .in }
+        { name = "MaterialPins", type = list, dir = .in }
+        { name = "MaterialAttributes", type = list, dir = .in }
+        { name = "PanelSlots", type = list, dir = .in }
+        { name = "Redirects", type = list, dir = .in }
+        { name = "NativeLayouts", type = list, dir = .in }
+        { name = "BuildModules", type = list, dir = .in }
+        { name = "CustomVersions", type = list, dir = .in }
+        { name = "K2Nodes", type = list, dir = .in }
+        { name = "K2Actions", type = list, dir = .in }
+        { name = "Extensions", type = list, dir = .in }
+    ]
+}

@@ -1,0 +1,22 @@
+{
+    "FileVersion": 3,
+    "Version": 1,
+    "VersionName": "0.1.0",
+    "FriendlyName": "VerySL",
+    "Category": "Editor",
+    "CanContainContent": false,
+    "Modules": [
+        { "Name": "VerySLEditor", "Type": "Editor", "LoadingPhase": "Default" }
+    ],
+    "PostBuildSteps": {
+        "Win64": [
+            "python \"$(PluginDir)/tools/postbuild_bootstrap.py\" --engine-dir \"$(EngineDir)\" --project-dir \"$(ProjectDir)\" --platform \"$(TargetPlatform)\" --target-type \"$(TargetType)\""
+        ],
+        "Mac": [
+            "python3 \"$(PluginDir)/tools/postbuild_bootstrap.py\" --engine-dir \"$(EngineDir)\" --project-dir \"$(ProjectDir)\" --platform \"$(TargetPlatform)\" --target-type \"$(TargetType)\""
+        ],
+        "Linux": [
+            "python3 \"$(PluginDir)/tools/postbuild_bootstrap.py\" --engine-dir \"$(EngineDir)\" --project-dir \"$(ProjectDir)\" --platform \"$(TargetPlatform)\" --target-type \"$(TargetType)\""
+        ]
+    }
+}

@@ -1,0 +1,33 @@
+package /ue/nodes/blueprint/members
+
+CallFunction : UEGraphNodeSchema {
+    Class = /Script/BlueprintGraph.K2Node_CallFunction
+    ExecPattern = .Function
+    Expand = CallSignature
+}
+CallParent : UEGraphNodeSchema {
+    Title = [ { Member = FunctionReference, Field = MemberName, Prefix = "Parent: " } ]
+    Class = /Script/BlueprintGraph.K2Node_CallParentFunction
+    Base = /Script/BlueprintGraph.K2Node_CallFunction
+}
+CallArray : UEGraphNodeSchema {
+    Class = /Script/BlueprintGraph.K2Node_CallArrayFunction
+    Base = /Script/BlueprintGraph.K2Node_CallFunction
+}
+Get : UEGraphNodeSchema { Class = /Script/BlueprintGraph.K2Node_VariableGet, ExecPattern = .VariableGet, Expand = ReadVariable }
+Set : UEGraphNodeSchema { Class = /Script/BlueprintGraph.K2Node_VariableSet, ExecPattern = .VariableSet, Expand = WriteVariable }
+Select : UEGraphNodeSchema { Class = /Script/BlueprintGraph.K2Node_Select, ExecPattern = .Pure }
+Self : UEGraphNodeSchema { Class = /Script/BlueprintGraph.K2Node_Self, ExecPattern = .Pure }
+Literal : UEGraphNodeSchema { Class = /Script/BlueprintGraph.K2Node_Literal, ExecPattern = .Pure }
+MakeStruct : UEGraphNodeSchema { Class = /Script/BlueprintGraph.K2Node_MakeStruct, Title = [ { Member = StructType, Prefix = "Make " } ], ExecPattern = .Pure }
+BreakStruct : UEGraphNodeSchema { Class = /Script/BlueprintGraph.K2Node_BreakStruct, Title = [ { Member = StructType, Prefix = "Break " } ], ExecPattern = .Pure }
+MakeArray : UEGraphNodeSchema { Class = /Script/BlueprintGraph.K2Node_MakeArray, Title = "Make Array", ExecPattern = .Pure }
+MakeSet : UEGraphNodeSchema { Class = /Script/BlueprintGraph.K2Node_MakeSet, Title = "Make Set", ExecPattern = .Pure }
+MakeMap : UEGraphNodeSchema { Class = /Script/BlueprintGraph.K2Node_MakeMap, ExecPattern = .Pure }
+GetArrayItem : UEGraphNodeSchema { Class = /Script/BlueprintGraph.K2Node_GetArrayItem, Title = "Get (a copy)", ExecPattern = .Pure }
+FormatText : UEGraphNodeSchema { Class = /Script/BlueprintGraph.K2Node_FormatText, Title = "Format Text", ExecPattern = .Pure, Expand = FormatArguments }
+SpawnActor : UEGraphNodeSchema { Class = /Script/BlueprintGraph.K2Node_SpawnActorFromClass, ExecPattern = .Standard }
+AddDelegate : UEGraphNodeSchema { Class = /Script/BlueprintGraph.K2Node_AddDelegate, Title = [ { Member = DelegateReference, Field = MemberName, Prefix = "Bind Event to " } ], ExecPattern = .Standard }
+RemoveDelegate : UEGraphNodeSchema { Class = /Script/BlueprintGraph.K2Node_RemoveDelegate, Title = [ { Member = DelegateReference, Field = MemberName, Prefix = "Unbind Event from " } ], ExecPattern = .Standard }
+CallDelegate : UEGraphNodeSchema { Class = /Script/BlueprintGraph.K2Node_CallDelegate, Title = [ { Member = DelegateReference, Field = MemberName, Prefix = "Call " } ], ExecPattern = .Standard }
+CreateDelegate : UEGraphNodeSchema { Class = /Script/BlueprintGraph.K2Node_CreateDelegate, Title = [ { Member = SelectedFunctionName } ], ExecPattern = .Pure }

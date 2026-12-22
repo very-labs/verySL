@@ -1,0 +1,7 @@
+package /std/meta
+
+Doc : Type {
+    fields = [ { name = "text", type = Text } ]
+}
+
+!theme = [{ color = "#FF8800" }]

@@ -1,0 +1,12 @@
+package /app/ui
+
+using /std/meta
+
+#[!/std/meta/theme]
+Title : Text = "Hi"
+#[Doc{ text = "Badge" }, !/std/meta/theme]
+Badge : Text = "New"
+
+meta_doc : /std/meta/Doc = {
+    text = "Local instance"
+}

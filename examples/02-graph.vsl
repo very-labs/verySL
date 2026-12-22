@@ -1,0 +1,9 @@
+package /demo/graph
+
+using /std/math
+
+ComputeArmor(Agility: Int, Base: Int) => [
+    Temp <- Add { A <- Agility, B <- Base }
+    Result <- Multiply { A <- ComputeArmor.#0, B = 2 }
+    <- ComputeArmor.#1
+]

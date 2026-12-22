@@ -1,0 +1,7 @@
+package /app/ui
+
+using /std/meta
+
+#[Doc{ text = "Title" }]
+#[!/std/meta/theme]
+Title : Text = "Hi"

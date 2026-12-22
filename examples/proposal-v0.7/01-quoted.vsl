@@ -1,0 +1,10 @@
+package /demo/quoted
+
+#[Doc{ text = "Dotted name" }]
+`A.B` { child : Text = "x" }
+
+Selected = `A.B`.child
+
+Doc : Type {
+    fields = [ { name = "text", type = Text } ]
+}

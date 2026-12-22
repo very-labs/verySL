@@ -1,0 +1,11 @@
+package /ue/codecs/string_table
+using /ue/bootstrap/codec
+
+StringTableTail : CodecSchema {
+    TargetClass = /Script/Engine.StringTable
+    Endian = "little"
+
+    TableNamespace : CodecField { Wire = .StrProperty }
+    Entries        : CodecField { Wire = .MapProperty, Key { Wire = .StrProperty }, Value { Wire = .StrProperty } }
+    MetaCount      : CodecField { Wire = .UInt32Property, When { MinUE5 = 1008, AnyFlags = 4 } }
+}

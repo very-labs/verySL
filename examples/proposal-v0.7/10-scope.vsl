@@ -1,0 +1,19 @@
+package /demo/scope
+
+A : Node {
+    RootTag : Text = "root"
+    Health  : Int  = 100
+
+    B : Node {
+        Health : Int = 200
+
+        C : Node {
+            Health : Int  = 300
+            self   : Int  = .Health       // C.Health (300, current self)
+            outer  : Int  = ..Health      // B.Health (200, smart step up past C)
+            ancest : Text = ..RootTag     // A.RootTag (smart step up across levels)
+            exact  : Int  = ../../Health  // A.Health (100, exact two-level parent)
+            chain  : Int  = Health        // C.Health (300, scope chain prefers current)
+        }
+    }
+}

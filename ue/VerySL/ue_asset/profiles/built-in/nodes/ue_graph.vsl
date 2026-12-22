@@ -1,0 +1,94 @@
+package /ue/graph
+
+UEGraphNode : Trait {}
+
+EditorPos : Type {
+    kind = .decorator
+    target = [.entry]
+    fields = [
+        { name = "x", type = int32, required = true }
+        { name = "y", type = int32, required = true }
+    ]
+}
+
+EventPayload : Type {
+    kind = .record
+    fields = [
+        { name = "Instigator", type = string, required = true }
+        { name = "Damage",     type = float,  required = true }
+    ]
+}
+
+// High-level event listener node (derives dynamic output pins in R2, lowers in R3)
+UEEventListenNode : Type {
+    kind = .node
+    traits = [UEGraphNode]
+    fields = [
+        { name = "Tag",     type = string, dir = .in, required = true }
+        { name = "Payload", type = ref,    dir = .in, required = true }
+    ]
+}
+
+// High-level composite node (expands into Begin + Exec subgraph with rewire/replace)
+UECompositeActionNode : Type {
+    kind = .node
+    traits = [UEGraphNode]
+    fields = [
+        { name = "Action", type = string, dir = .in, required = true }
+    ]
+}
+
+// Low-level K2 ops
+K2BindDelegateOp : Type { kind = .node }
+K2CallFuncOp     : Type { kind = .node }
+K2NativeCustomOp : Type { kind = .node }
+
+// R2 Preview: derive dynamic output pins on UEEventListenNode from its Payload Record
+DeriveListenPins : Rule {
+    stage = .R2
+    match = "UEEventListenNode"
+    guard = "has_field(Payload)"
+    emit = [
+        { kind = .derive_fields_from, source = "Payload", dir = .out }
+    ]
+}
+
+// R3: Expand UEEventListenNode -> K2BindDelegateOp + K2CallFuncOp
+ExpandUEEventListen : Rule {
+    stage = .R3
+    match = "UEEventListenNode"
+    emit = [
+        { kind = .emit_node,  name = "${.name}_Bind", type = "K2BindDelegateOp" }
+        { kind = .emit_node,  name = "${.name}_Call", type = "K2CallFuncOp" }
+        { kind = .emit_edge,  from = "${.name}_Bind", to = "${.name}_Call", edge_kind = .out }
+        { kind = .rewire_out, from = "${.name}_Call" }
+        { kind = .replace }
+    ]
+}
+
+// R3: Expand UECompositeActionNode -> K2CallFuncOp with rewire_in/rewire_out/replace
+ExpandUECompositeAction : Rule {
+    stage = .R3
+    match = "UECompositeActionNode"
+    emit = [
+        { kind = .emit_node,  name = "${.name}_${.Action}_Call", type = "K2CallFuncOp" }
+        { kind = .rewire_in,  to   = "${.name}_${.Action}_Call" }
+        { kind = .rewire_out, from = "${.name}_${.Action}_Call" }
+        { kind = .replace }
+    ]
+}
+
+// R4 Declarative Backend Bindings (`ue_k2` target)
+BindK2Delegate : Binding {
+    op = "K2BindDelegateOp"
+    target = "ue_k2"
+    lower_to = "K2Node_AddDelegate"
+    params_map { node = ".name" }
+}
+
+BindK2Call : Binding {
+    op = "K2CallFuncOp"
+    target = "ue_k2"
+    lower_to = "K2Node_CallFunction"
+    params_map { node = ".name" }
+}

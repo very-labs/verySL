@@ -1,0 +1,12 @@
+package /std/ui
+
+Theme : Type {
+    fields = [ { name = "color", type = Color } ]
+}
+Layout : Type {
+    fields = [ { name = "direction", type = Text } ]
+}
+
+!theme = [Theme{
+    color = "#FF8800"
+}]

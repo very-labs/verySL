@@ -1,0 +1,20 @@
+package /demo/meta
+
+#[!Health, Unit{ symbol = "HP" }]
+Health : Int = 100
+
+#[Doc{ text = "Speed", i18n = { lang = "en" } }]
+Speed : Float = 3.5
+
+#[!theme]
+Title : Text = "Hello"
+
+#[!theme, Color("#FF0000")]
+Subtitle : Text = "Hi"
+
+!Health = [
+    Doc{ text = "Health", i18n = { lang = "en" }, note = { level = 2 } }
+    !0
+]
+!0 = [Range{ min = 0, max = 999 }]
+!theme = [Theme{ color = "#FF8800", dark = { color = "#FFB066" } }]

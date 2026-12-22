@@ -1,0 +1,7 @@
+package /demo/table
+
+Scores : [Row{Name, Score}][3] = [
+    { Name = "Ada", Score = 100 }
+    { Name = "Bob", Score = 87 }
+    { Name = "Cy", Score = 64 }
+]

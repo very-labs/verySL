@@ -1,0 +1,23 @@
+package /demo/inheritance
+
+Doc : Type {
+    fields = [
+        { name = "text", type = Text }
+        { name = "i18n", type = I18n }
+    ]
+}
+
+Theme : Type {
+    base = [Doc]
+    fields = [ { name = "color", type = Color } ]
+}
+
+theme : Theme {
+    text = "Theme"
+    color = "#FF8800"
+}
+
+themeDark : Theme {
+    base = theme
+    color = "#000000"
+}

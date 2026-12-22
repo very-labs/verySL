@@ -1,0 +1,8 @@
+package /ue/codecs/data_table
+using /ue/bootstrap/codec
+
+DataTableTail : CodecSchema {
+    TargetClass = /Script/Engine.DataTable
+    NumRows : CodecField { Wire = .IntProperty }
+    RowData : CodecField { Wire = .Bytes, When { MinUE4 = 500 } }
+}

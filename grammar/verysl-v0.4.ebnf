@@ -1,0 +1,159 @@
+(* ============================================================================
+   verySL v0.4 — ARCHIVED meta syntax (historical only)
+   ----------------------------------------------------------------------------
+   Historical v0.4 grammar. Use verysl.ebnf for the current grammar.
+
+   Document = body entries + an optional meta appendix at the end.
+   Body mounts are trailing and are either:
+     @Category            inline category instance (flag)
+     @Category = value    inline category instance (value / bag / list / app)
+     @!ref                use of a named instance defined in the meta appendix
+   The meta appendix contains definitions only (categories and named
+   instances) and is pure data: no '@' inside.
+   ============================================================================ *)
+
+(* ----------------------------------------------------------------------------
+   Document
+   ---------------------------------------------------------------------------- *)
+
+document        = { frame } , { entry } , [ meta-block ] , EOF ;
+
+frame           = ( "package" | "using" ) , ref , NEWLINE ;
+
+meta-block      = "meta" , block ;
+
+(* ----------------------------------------------------------------------------
+   Entries
+   ---------------------------------------------------------------------------- *)
+
+entry           = [ head ] , [ params ] , [ tail ] , { mount } ;
+
+head            = ref , [ "<" , type-arg , { "," , type-arg } , [ "," ] , ">" ] ;
+
+params          = "(" , [ param , { sep , param } , [ sep ] ] , ")" ;
+
+param           = entry ;
+
+tail            = ":" , type , [ "=" , value | block | body ]
+                | "=" , value
+                | "<-" , value
+                | "->" , [ arrow-target ] , [ block ]
+                | "<->" , ref
+                | body
+                | value ;
+
+body            = "=>" , block ;
+
+(* ----------------------------------------------------------------------------
+   Mounts: trailing only
+   ---------------------------------------------------------------------------- *)
+
+mount           = "@" , ( "!" , ref | ref , [ "=" , value ] ) ;
+
+(* ----------------------------------------------------------------------------
+   Values: pure data, no mounts
+   ---------------------------------------------------------------------------- *)
+
+value           = literal
+                | ref
+                | block
+                | list
+                | entry-value ;
+
+entry-value     = ref , [ "<" , type-arg , { "," , type-arg } , [ "," ] , ">" ] ,
+                  ( block | list | params ) ;
+
+literal         = INT | FLOAT | STRING | "nan" | "inf" | "-inf" ;
+
+block           = "{" , [ entry , { sep , entry } , [ sep ] ] , "}" ;
+list            = "[" , [ entry , { sep , entry } , [ sep ] ] , "]" ;
+
+sep             = "," | NEWLINE ;
+
+arrow-target    = ref | list ;
+
+(* ----------------------------------------------------------------------------
+   Types
+   ---------------------------------------------------------------------------- *)
+
+type            = type-head , { "<" , type-arg , { "," , type-arg } , [ "," ] , ">" } ;
+
+type-head       = ref
+                | "[" , elem-type , "]" , [ "[" , INT , "]" ]
+                | "(" , [ type , { "," , type } ] , ")" , [ "->" , type ] ;
+
+elem-type       = type , [ "{" , field-name , { "," , field-name } , [ "," ] , "}" ] ;
+
+type-arg        = type ;
+
+field-name      = name ;
+
+(* ----------------------------------------------------------------------------
+   References
+   ---------------------------------------------------------------------------- *)
+
+ref             = [ "/" | "." | ".." ] , addr ;
+
+addr            = seg , { "/" , seg } , [ "." , seg , { "." , seg } ] ;
+
+seg             = name , [ "#" , INT ] ;
+
+name            = IDENT | QIDENT ;
+
+(* ----------------------------------------------------------------------------
+   Lexical
+   ---------------------------------------------------------------------------- *)
+
+IDENT           = ( letter | "_" ) , { letter | digit | "_" } ;
+
+QIDENT          = "`" , { any-char-except-newline | "``" } , "`" ;
+
+INT             = "0" | ( digit1-9 ) , { digit } | "0x" , hexdigit , { hexdigit } ;
+
+FLOAT           = digit , { digit } , "." , digit , { digit } ,
+                    [ ( "e" | "E" ) , [ "+" | "-" ] , digit , { digit } ]
+                | digit , { digit } ,
+                    ( "e" | "E" ) , [ "+" | "-" ] , digit , { digit } ;
+
+STRING          = quoted-string | fenced-string ;
+
+quoted-string   = ( '"' , { escape | dq-char } , '"' )
+                | ( "'" , { escape | sq-char } , "'" ) ;
+
+fenced-string   = ( '"""' , [ info-tag ] , NEWLINE , { fence-line } , margin , '"""' )
+                | ( "'''" , [ info-tag ] , NEWLINE , { fence-line } , margin , "'''" ) ;
+
+escape          = "\\" , ( "\\" | '"' | "'" | "n" | "r" | "t" ) ;
+
+RESERVED        = "+" | "-" | "*" | "%" | "&" | "|" | "^" | "~" | "?" | "$" ;
+
+(* ----------------------------------------------------------------------------
+   Structural rules (normative, beyond the EBNF)
+   ----------------------------------------------------------------------------
+    1. A mount needs a subject: an entry carrying mounts must have a head,
+       params, or a tail. A bare '@...' entry is E0134.
+    2. All mounts are trailing. A mount's '=' payload belongs to the mount;
+       the entry's own value is written before the mounts.
+    3. '@!ref' is a named-instance reference and carries no payload (E0131).
+       Definitions live in the meta appendix or imported profiles.
+    4. '@Category' / '@Category = value' is an inline category instance; the
+       category must be declared (E0305).
+    5. '@Category{...}' is not a bag; bags are '@Category = {...}' (E0132).
+    6. No mount may appear inside the meta appendix or anywhere inside a mount
+       payload value (E0130): those are pure data. A general object/list value
+       outside a mount payload follows body rules.
+    7. The meta appendix is at most one and is the last top-level block; body
+       entries may forward-reference its definitions.
+    8. Meta appendix entries are definitions only:
+         Name : Category { ... }        category declaration
+         name : Category = value        named-instance definition
+       Category is the bootstrap type; its block carries target/base/fields/
+       open/merge as pure data.
+    9. Categories extend via 'base = [ ... ]'; same-name category declarations
+       may merge (L3); 'open = true' permits unknown fields.
+   10. References resolve through scope/using; forward and backward refs are
+       allowed. Undefined ref E0201; duplicate instance E0308; category cycle
+       E0307.
+   11. Category and instance names are distinct namespaces and case-sensitive:
+       '@Doc' is a category instance, '@!doc' is a named-instance reference.
+   ============================================================================ *)

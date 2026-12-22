@@ -1,0 +1,13 @@
+package /ue/blueprint
+
+EventGraph : Type {
+    kind = .node
+    fields = [
+        { name = "Name", type = string, dir = .in }
+        { name = "Export", type = int32, dir = .in }
+        { name = "Blueprint", type = int32, dir = .in }
+        { name = "Entries", type = list, dir = .in }
+        { name = "Nodes", type = list, dir = .in }
+        { name = "Links", type = list, dir = .in }
+    ]
+}

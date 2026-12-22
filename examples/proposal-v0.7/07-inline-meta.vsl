@@ -1,0 +1,18 @@
+package /demo/inline
+
+#[Doc{ text = "Panel" }]
+Panel : Widget {
+    // Named Entry: for reuse
+    #[Doc{ text = "Producer" }]
+    producer : Node { value = 1 }
+
+    // Anonymous/value-position EntryValue: prefix decorator attaches to Consumer
+    X <- #[Doc{ text = "Consumer" }] Consumer { value = 2 }
+
+    #[Doc{ text = "Link" }]
+    link : Link { from = producer, to = X }
+}
+
+Doc : Type {
+    fields = [ { name = "text", type = Text } ]
+}

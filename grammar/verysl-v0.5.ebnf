@@ -1,0 +1,153 @@
+(* ============================================================================
+   verySL v0.5 — ARCHIVED meta syntax (historical only)
+   ----------------------------------------------------------------------------
+   Historical v0.5 grammar. Use verysl.ebnf for the current grammar.
+
+   Core:
+     - meta = typed annotation on an ident entry
+     - a category is an ordinary Type
+     - a named meta object is an ordinary typed entry:  name : Type = value
+     - @!ref is a reference placed after all inline annotations
+     - there is no meta block and no Category keyword
+   ============================================================================ *)
+
+(* ----------------------------------------------------------------------------
+   Document
+   ---------------------------------------------------------------------------- *)
+
+document        = { frame } , { entry } , EOF ;
+
+frame           = ( "package" | "using" ) , ref , NEWLINE ;
+
+(* ----------------------------------------------------------------------------
+   Entries
+   ---------------------------------------------------------------------------- *)
+
+entry           = [ head ] , [ params ] , [ tail ] , [ annotations ] ;
+
+head            = ref , [ "<" , type-arg , { "," , type-arg } , [ "," ] , ">" ] ;
+
+params          = "(" , [ param , { sep , param } , [ sep ] ] , ")" ;
+
+param           = entry ;
+
+tail            = ":" , type , [ "=" , value | block | body ]
+                | "=" , value
+                | "<-" , value
+                | "->" , [ arrow-target ] , [ block ]
+                | "<->" , ref
+                | body
+                | value ;
+
+body            = "=>" , block ;
+
+(* ----------------------------------------------------------------------------
+   Annotations: trailing, inline first, references last
+   ---------------------------------------------------------------------------- *)
+
+annotations       = { inline-annotation } , { annotation-ref } ;
+
+inline-annotation = "@" , ref , [ "=" , value ] ;
+
+annotation-ref    = "@!" , ref ;
+
+(* ----------------------------------------------------------------------------
+   Values: pure data, no annotations
+   ---------------------------------------------------------------------------- *)
+
+value           = literal
+                | ref
+                | block
+                | list
+                | entry-value ;
+
+entry-value     = ref , [ "<" , type-arg , { "," , type-arg } , [ "," ] , ">" ] ,
+                  ( block | list | params ) ;
+
+literal         = INT | FLOAT | STRING | "nan" | "inf" | "-inf" ;
+
+block           = "{" , [ entry , { sep , entry } , [ sep ] ] , "}" ;
+list            = "[" , [ entry , { sep , entry } , [ sep ] ] , "]" ;
+sep             = "," | NEWLINE ;
+
+arrow-target    = ref | list ;
+
+(* ----------------------------------------------------------------------------
+   Types
+   ---------------------------------------------------------------------------- *)
+
+type            = type-head , { "<" , type-arg , { "," , type-arg } , [ "," ] , ">" } ;
+
+type-head       = ref
+                | "[" , elem-type , "]" , [ "[" , INT , "]" ]
+                | "(" , [ type , { "," , type } ] , ")" , [ "->" , type ] ;
+
+elem-type       = type , [ "{" , field-name , { "," , field-name } , [ "," ] , "}" ] ;
+
+type-arg        = type ;
+
+field-name      = name ;
+
+(* ----------------------------------------------------------------------------
+   References
+   ---------------------------------------------------------------------------- *)
+
+ref             = [ "/" | "." | ".." ] , addr ;
+
+addr            = seg , { "/" , seg } , [ "." , seg , { "." , seg } ] ;
+
+seg             = name , [ "#" , INT ] ;
+
+name            = IDENT | QIDENT ;
+
+(* ----------------------------------------------------------------------------
+   Lexical
+   ---------------------------------------------------------------------------- *)
+
+IDENT           = ( letter | "_" ) , { letter | digit | "_" } ;
+
+QIDENT          = "`" , { any-char-except-newline | "``" } , "`" ;
+
+INT             = "0" | ( digit1-9 ) , { digit } | "0x" , hexdigit , { hexdigit } ;
+
+FLOAT           = digit , { digit } , "." , digit , { digit } ,
+                    [ ( "e" | "E" ) , [ "+" | "-" ] , digit , { digit } ]
+                | digit , { digit } ,
+                    ( "e" | "E" ) , [ "+" | "-" ] , digit , { digit } ;
+
+STRING          = quoted-string | fenced-string ;
+
+quoted-string   = ( '"' , { escape | dq-char } , '"' )
+                | ( "'" , { escape | sq-char } , "'" ) ;
+
+fenced-string   = ( '"""' , [ info-tag ] , NEWLINE , { fence-line } , margin , '"""' )
+                | ( "'''" , [ info-tag ] , NEWLINE , { fence-line } , margin , "'''" ) ;
+
+escape          = "\\" , ( "\\" | '"' | "'" | "n" | "r" | "t" ) ;
+
+RESERVED        = "+" | "-" | "*" | "%" | "&" | "|" | "^" | "~" | "?" | "$" ;
+
+(* ----------------------------------------------------------------------------
+   Structural rules (normative, beyond the EBNF)
+   ----------------------------------------------------------------------------
+    1. Only an entry with a head (ident) may carry annotations. A bare value,
+       bare block/list, or headless arrow cannot (E0133).
+    2. Annotations are trailing. Inline annotations come first; '@!' references
+       come last. An inline annotation after a reference is E0134.
+    3. '@Type' / '@Type = value' is an inline category instance; Type must be a
+       declared type (E0305).
+    4. '@!ref' is a named-instance reference and carries no payload (E0131).
+    5. '@Type{...}' is not a payload; use '@Type = {...}' (E0132).
+    6. An annotation's value is pure data: no '@' anywhere inside it (E0130).
+       A general data object outside an annotation payload follows body rules.
+    7. Definitions are ordinary entries: 'name : Type = value'. Categories are
+       ordinary Types. There is no meta block and no Category keyword.
+    8. A category extends via the Type's 'base' field; the example categories
+       are just Types (Meta, Supplement, Info, Annotation); new categories are new
+       Types and need no parser change.
+    9. 'base' cycles are E0307; duplicate named definitions E0308.
+   10. References resolve via scope/using; forward and backward refs are
+       allowed. Undefined ref E0201.
+   11. Repeating the same inline type on one ident merges per that Type's merge
+       policy; a conflict is E0306.
+   ============================================================================ *)

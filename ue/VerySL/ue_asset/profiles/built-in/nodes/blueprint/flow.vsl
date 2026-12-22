@@ -1,0 +1,84 @@
+package /ue/nodes/blueprint/flow
+
+Branch : UEGraphNodeSchema {
+    Class = /Script/BlueprintGraph.K2Node_IfThenElse
+    ExecPattern = .Branch
+    Pins = [
+        { Name = "execute", Direction = .In, Type = exec }
+        { Name = "Condition", Direction = .In, Type = bool, Default = true }
+        { Name = "then", Direction = .Out, Type = exec }
+        { Name = "else", Direction = .Out, Type = exec }
+    ]
+}
+Sequence : UEGraphNodeSchema {
+    Class = /Script/BlueprintGraph.K2Node_ExecutionSequence
+    ExecPattern = .Sequence
+    Pins = [
+        { Name = "execute", Direction = .In, Type = exec }
+        { Repeat = .OutputCount, Min = 2, Max = 4096, Pins = [
+            { Name = { Prefix = "then_", Value = Index }, Direction = .Out, Type = exec }
+        ] }
+    ]
+}
+MultiGate : UEGraphNodeSchema {
+    Class = /Script/BlueprintGraph.K2Node_MultiGate
+    ExecPattern = .MultiGate
+    Pins = [
+        { Name = "execute", Direction = .In, Type = exec }
+        { Repeat = .OutputCount, Min = 2, Max = 32, Pins = [
+            { Name = { Prefix = "Out ", Value = Index }, Direction = .Out, Type = exec }
+        ] }
+        { Name = "Reset", Direction = .In, Type = exec }
+        { Name = "IsRandom", Direction = .In, Type = bool }
+        { Name = "Loop", Direction = .In, Type = bool }
+        { Name = "StartIndex", Direction = .In, Type = int, Default = -1 }
+    ]
+}
+DoOnceMultiInput : UEGraphNodeSchema {
+    Class = /Script/BlueprintGraph.K2Node_DoOnceMultiInput
+    ExecPattern = .DoOnceMultiInput
+    Pins = [
+        { Name = "A In", Direction = .In, Type = exec }
+        { Name = "A Out", Direction = .Out, Type = exec }
+        { Name = "Reset In", Direction = .In, Type = exec }
+        { Name = "Reset Out", Direction = .Out, Type = exec }
+        { Repeat = .InputCount, First = 1, Min = 1, Max = 25, Pins = [
+            { Name = { Value = Letter, Suffix = " In" }, Direction = .In, Type = exec }
+            { Name = { Value = Letter, Suffix = " Out" }, Direction = .Out, Type = exec }
+        ] }
+    ]
+}
+Reroute : UEGraphNodeSchema { Class = /Script/BlueprintGraph.K2Node_Knot, Title = "Reroute Node", ExecPattern = .PassThrough }
+SwitchEnum : UEGraphNodeSchema { Class = /Script/BlueprintGraph.K2Node_SwitchEnum, Title = [ { Member = Enum, Fallback = "(bad enum)", Prefix = "Switch on " } ], ExecPattern = .Switch }
+SwitchInteger : UEGraphNodeSchema { Class = /Script/BlueprintGraph.K2Node_SwitchInteger, Title = "Switch on Int", ExecPattern = .Switch }
+SwitchName : UEGraphNodeSchema { Class = /Script/BlueprintGraph.K2Node_SwitchName, Title = "Switch on Name", ExecPattern = .Switch }
+SwitchString : UEGraphNodeSchema { Class = /Script/BlueprintGraph.K2Node_SwitchString, Title = "Switch on String", ExecPattern = .Switch }
+DynamicCast : UEGraphNodeSchema { Class = /Script/BlueprintGraph.K2Node_DynamicCast, Title = [ { Member = TargetType, Prefix = "Cast To " } ], ExecPattern = .Cast }
+ClassDynamicCast : UEGraphNodeSchema { Class = /Script/BlueprintGraph.K2Node_ClassDynamicCast, Title = [ { Member = TargetType, Prefix = "Cast To " } ], ExecPattern = .Cast }
+Macro : UEGraphNodeSchema {
+    Class = /Script/BlueprintGraph.K2Node_MacroInstance
+    ExecPattern = .Macro
+    Macros = [
+        {
+            Blueprint = /Engine/EditorBlueprintResources/StandardMacros.StandardMacros
+            Graph = ForEachLoop
+            Title = "For Each Loop"
+            Pins = [
+                { Name = "Exec", Direction = .In, Type = exec }
+                { Name = "Array", Direction = .In, Type = wildcard, Container = .Array }
+                { Name = "LoopBody", Direction = .Out, Type = exec }
+                { Name = "Array Element", Direction = .Out, Type = wildcard }
+                { Name = "Array Index", Direction = .Out, Type = int }
+                { Name = "Completed", Direction = .Out, Type = exec }
+            ]
+        }
+    ]
+}
+Timeline : UEGraphNodeSchema { Class = /Script/BlueprintGraph.K2Node_Timeline, Title = [ { Member = TimelineName } ], ExecPattern = .Standard }
+AsyncAction : UEGraphNodeSchema { Class = /Script/BlueprintGraph.K2Node_AsyncAction, Title = [ { Member = ProxyFactoryFunctionName } ], ExecPattern = .LatentMulti }
+LoadAsset : UEGraphNodeSchema { Class = /Script/BlueprintGraph.K2Node_LoadAsset, Title = "Async Load Asset", ExecPattern = .Latent }
+LoadAssetClass : UEGraphNodeSchema { Class = /Script/BlueprintGraph.K2Node_LoadAssetClass, Title = "Async Load Class Asset", ExecPattern = .Latent }
+LoadAssets : UEGraphNodeSchema { Class = /Script/BlueprintGraph.K2Node_LoadAssets, ExecPattern = .Latent }
+FunctionEntry : UEGraphNodeSchema { Class = /Script/BlueprintGraph.K2Node_FunctionEntry, ExecPattern = .Entry }
+Return : UEGraphNodeSchema { Class = /Script/BlueprintGraph.K2Node_FunctionResult, ExecPattern = .Terminator }
+Comment : UEGraphNodeSchema { Class = /Script/UnrealEd.EdGraphNode_Comment, ExecPattern = .Comment }

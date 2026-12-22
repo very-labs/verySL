@@ -1,0 +1,21 @@
+package /ue/nodes/blueprint/modules
+
+CreateWidget : UEGraphNodeSchema { Class = /Script/UMGEditor.K2Node_CreateWidget, Title = "Create Widget", ExecPattern = .Standard }
+InputValue : UEGraphNodeSchema { Class = /Script/InputBlueprintNodes.K2Node_GetInputActionValue, ExecPattern = .Pure }
+PlayMontage : UEGraphNodeSchema { Class = /Script/AnimGraph.K2Node_PlayMontage, ExecPattern = .Latent }
+MoveTo : UEGraphNodeSchema { Class = /Script/AIGraph.K2Node_AIMoveTo, ExecPattern = .Latent }
+GetDMXAttributeValues : UEGraphNodeSchema {
+    Class = /Script/DMXBlueprintGraph.K2Node_GetDMXAttributeValues
+    TailBase = /Script/BlueprintGraph.K2Node_EditablePinBase
+    ExecPattern = .Standard
+}
+PixelMappingRenderer : UEGraphNodeSchema {
+    Class = /Script/DMXPixelMappingBlueprintGraph.K2Node_PixelMappingRendererComponent
+    TailBase = /Script/Engine.EdGraphNode
+    ExecPattern = .Pure
+}
+ScriptImplementation : UEGraphNodeSchema {
+    Class = /Script/AngelscriptBlueprintImplEditor.K2Node_AngelscriptImpl
+    TailBase = /Script/Engine.EdGraphNode
+    ExecPattern = .Event
+}

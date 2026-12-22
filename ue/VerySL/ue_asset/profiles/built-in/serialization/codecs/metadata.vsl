@@ -1,0 +1,23 @@
+package /ue/codecs/metadata
+using /ue/bootstrap/codec
+
+MetaDataTail : CodecSchema {
+    TargetClass = /Script/CoreUObject.MetaData
+    Endian = "little"
+
+    Objects : CodecField {
+        Wire = .MapProperty
+        Key { Wire = .PackageIndex }
+        Value {
+            Wire = .MapProperty
+            Key { Wire = .NameProperty }
+            Value { Wire = .StrProperty }
+        }
+    }
+    Root : CodecField {
+        Wire = .MapProperty
+        Key { Wire = .NameProperty }
+        Value { Wire = .StrProperty }
+        When { Custom = EditorObject, MinCustom = 3 }
+    }
+}

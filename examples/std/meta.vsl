@@ -1,0 +1,193 @@
+package /vsl/meta
+
+// verySL L2 Bootstrap Kernel (self-describing, v0.7 + VSL-D049)
+
+// ---------------------------------------------------------------------------
+// Built-in Scalars
+// ---------------------------------------------------------------------------
+
+bool   : Type { kind = .scalar }
+byte   : Type { kind = .scalar }
+int8   : Type { kind = .scalar }
+int16  : Type { kind = .scalar }
+int32  : Type { kind = .scalar }
+int64  : Type { kind = .scalar }
+uint8  : Type { kind = .alias, base = [byte] }
+uint16 : Type { kind = .scalar }
+uint32 : Type { kind = .scalar }
+uint64 : Type { kind = .scalar }
+float  : Type { kind = .scalar }
+double : Type { kind = .scalar }
+string : Type { kind = .scalar }
+ref    : Type { kind = .scalar }
+
+// ---------------------------------------------------------------------------
+// Built-in Enums
+// ---------------------------------------------------------------------------
+
+TypeKind : Type {
+    kind = .enum
+    values = ["scalar", "record", "enum", "node", "decorator", "alias"]
+}
+
+FieldDir : Type {
+    kind = .enum
+    values = ["none", "in", "out", "inout"]
+}
+
+MergePolicy : Type {
+    kind = .enum
+    values = ["conflict", "shallow", "deep", "replace"]
+}
+
+TargetKind : Type {
+    kind = .enum
+    values = ["entry", "member", "type", "frame", "param"]
+}
+
+RuleStage : Type {
+    kind = .enum
+    values = ["Check", "R1", "R2", "R3", "R4"]
+}
+
+Connective : Type {
+    kind = .enum
+    values = ["typed", "bind", "in", "out", "inout", "body", "bare"]
+}
+
+// ---------------------------------------------------------------------------
+// Built-in Decorators
+// ---------------------------------------------------------------------------
+
+Extend : Type {
+    kind = .decorator
+    target = [.type]
+    merge = .conflict
+}
+
+Doc : Type {
+    kind = .decorator
+    target = [.entry, .member, .type, .frame, .param]
+    merge = .deep
+    open = true
+    fields = [
+        { name = "text", type = string }
+    ]
+}
+
+// ---------------------------------------------------------------------------
+// 7 Core Bootstrap Meta-Types
+// ---------------------------------------------------------------------------
+
+Profile : Type {
+    kind = .record
+    domain = object
+    fields = [
+        { name = "name",       type = string,   required = true }
+        { name = "version",    type = string,   required = true }
+        { name = "imports",    type = [ref] }
+        { name = "namespaces", type = [ref] }
+    ]
+}
+
+Domain : Type {
+    kind = .record
+    domain = object
+    fields = [
+        { name = "allows",       type = [Connective], required = true }
+        { name = "ordered",      type = bool,         default = false }
+        { name = "default_type", type = ref }
+    ]
+}
+
+Field : Type {
+    kind = .record
+    domain = object
+    fields = [
+        { name = "name",     type = string,   required = true }
+        { name = "type",     type = ref,      required = true }
+        { name = "dir",      type = FieldDir, default = .none }
+        { name = "required", type = bool,     default = false }
+        { name = "default",  type = ref }
+        { name = "traits",   type = [ref] }
+    ]
+}
+
+Type : Type {
+    kind = .record
+    domain = object
+    fields = [
+        { name = "kind",   type = TypeKind,     default = .record }
+        { name = "base",   type = [ref] }
+        { name = "domain", type = ref }
+        { name = "fields", type = [Field] }
+        { name = "values", type = [string] }
+        { name = "traits", type = [ref] }
+        { name = "open",   type = bool,         default = false }
+        { name = "merge",  type = MergePolicy,  default = .conflict }
+        { name = "target", type = [TargetKind] }
+    ]
+}
+
+Trait : Type {
+    kind = .record
+    domain = object
+    fields = [
+        { name = "name",       type = string }
+        { name = "implies",    type = [ref] }
+        { name = "conflicts",  type = [ref] }
+        { name = "applies_to", type = [TypeKind] }
+    ]
+}
+
+Overlay : Type {
+    kind = .record
+    domain = object
+    fields = [
+        { name = "base_field",     type = string,      default = "base" }
+        { name = "merge",          type = MergePolicy, default = .deep }
+        { name = "preserve_delta", type = bool,        default = true }
+    ]
+}
+
+Rule : Type {
+    kind = .record
+    domain = object
+    fields = [
+        { name = "id",         type = string }
+        { name = "stage",      type = RuleStage, required = true }
+        { name = "match",      type = string,    required = true }
+        { name = "guard",      type = string }
+        { name = "emit",       type = [ref] }
+        { name = "diagnostic", type = string }
+    ]
+}
+
+// ---------------------------------------------------------------------------
+// 5 Predefined Domains
+// ---------------------------------------------------------------------------
+
+object : Domain {
+    allows = [.typed, .bind, .bare]
+    ordered = false
+}
+
+call : Domain {
+    allows = [.bind, .in, .out, .inout, .bare]
+    ordered = false
+}
+
+flow : Domain {
+    allows = [.typed, .bind, .in, .out, .inout, .body, .bare]
+    ordered = true
+}
+
+attribute : Domain {
+    allows = [.typed, .bind]
+    ordered = false
+}
+
+schema : Domain {
+    allows = [.typed, .bind, .bare]
+    ordered = false
+}

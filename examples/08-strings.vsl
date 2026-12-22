@@ -1,0 +1,9 @@
+package /demo/strings
+
+Code : Text = """hlsl
+    float3 p = frac(UV * 20.0);
+    return p * 2.0 - 1.0;
+    """
+
+Quote : Text = 'He said "hi"'
+Path : Text = "C:\\temp\\out.txt"

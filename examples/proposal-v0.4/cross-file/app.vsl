@@ -1,0 +1,18 @@
+package /app/ui
+
+using /std/ui
+
+#[!/std/ui/theme]
+Title : Text = "Hi"
+#[!layout]
+Panel : Widget { }
+
+Layout : Type {
+    base = [/std/ui/Layout]
+    fields = [ { name = "gap", type = Int } ]
+}
+
+!layout = [Layout{
+    direction = "column"
+    gap = 8
+}]

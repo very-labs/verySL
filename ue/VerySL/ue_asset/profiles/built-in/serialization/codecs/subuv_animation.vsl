@@ -1,0 +1,12 @@
+package /ue/codecs/subuv_animation
+using /ue/bootstrap/codec
+
+SubUVAnimationTail : CodecSchema {
+    TargetClass = /Script/Engine.SubUVAnimation
+    Endian = "little"
+
+    AssetGuid      : CodecField { Wire = .Guid }
+    StripCooked    : CodecField { Wire = .Bool32 }
+    FrameBounds    : CodecField { Wire = .ArrayProperty, Element { Wire = .FloatProperty } }
+    DerivedPayload : CodecField { Wire = .Bytes, When { MinUE5 = 1004 } }
+}

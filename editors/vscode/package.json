@@ -1,0 +1,67 @@
+{
+  "name": "verysl",
+  "displayName": "verySL",
+  "description": "Language support and incremental LSP for verySL (.vsl)",
+  "version": "0.7.0",
+  "publisher": "very-labs",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "activationEvents": [
+    "onLanguage:verysl"
+  ],
+  "main": "./out/extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "verysl",
+        "aliases": ["verySL", "vsl"],
+        "extensions": [".vsl"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "verysl",
+        "scopeName": "source.verysl",
+        "path": "./syntaxes/verysl.tmLanguage.json"
+      }
+    ],
+    "configuration": {
+      "title": "verySL",
+      "properties": {
+        "verysl.serverPath": {
+          "type": "string",
+          "default": "vsl",
+          "description": "Path to the `vsl` CLI binary (invoked as `vsl lsp`)."
+        },
+        "verysl.profiles": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": [],
+          "description": "Optional list of `.vsl` Profile files to preload into the LSP server."
+        },
+        "verysl.cacheDir": {
+          "type": "string",
+          "default": ".vsl-cache",
+          "description": "Project cache directory (relative to workspace root or absolute)."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./"
+  },
+  "dependencies": {
+    "vscode-languageclient": "^9.0.1"
+  },
+  "devDependencies": {
+    "@types/node": "^20.0.0",
+    "@types/vscode": "^1.85.0",
+    "typescript": "^5.4.0"
+  }
+}

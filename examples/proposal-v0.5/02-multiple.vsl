@@ -1,0 +1,28 @@
+package /demo/multiple
+
+#[Layout{ direction = column, gap = 8 }, !uiTheme]
+Panel : Widget {
+    #[Doc{ text = "Title" }, !theme]
+    Title : Text = "Settings"
+    #[Doc{ text = "Retry" }, Range{ min = 0 }, !theme]
+    Retry : Button { label = "Retry" }
+}
+
+Doc : Type {
+    fields = [ { name = "text", type = Text } ]
+}
+Range : Type {
+    fields = [ { name = "min", type = Int } ]
+}
+Layout : Type {
+    fields = [
+        { name = "direction", type = Text }
+        { name = "gap", type = Int }
+    ]
+}
+Theme : Type {
+    fields = [ { name = "color", type = Color } ]
+}
+
+!theme = [Theme{ color = "#FF8800" }]
+!uiTheme = [Theme{ color = "#3366FF" }]

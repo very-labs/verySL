@@ -1,0 +1,12 @@
+package /ue/nodes/blueprint/operators
+
+Operator : UEGraphNodeSchema { Class = /Script/BlueprintGraph.K2Node_PromotableOperator, ExecPattern = .Pure, Expand = CallSignature }
+BinaryOperator : UEGraphNodeSchema { Class = /Script/BlueprintGraph.K2Node_CommutativeAssociativeBinaryOperator, ExecPattern = .Pure, Expand = CallSignature }
+EqualEnum : UEGraphNodeSchema { Class = /Script/BlueprintGraph.K2Node_EnumEquality, Title = "Equal (Enum)", ExecPattern = .Pure }
+NotEqualEnum : UEGraphNodeSchema { Class = /Script/BlueprintGraph.K2Node_EnumInequality, Title = "Not Equal (Enum)", ExecPattern = .Pure }
+Message : UEGraphNodeSchema { Class = /Script/BlueprintGraph.K2Node_Message, ExecPattern = .Function }
+AssignDelegate : UEGraphNodeSchema { Class = /Script/BlueprintGraph.K2Node_AssignDelegate, Title = [ { Member = DelegateReference, Field = MemberName, Prefix = "Assign " } ], ExecPattern = .Standard }
+Composite : UEGraphNodeSchema { Class = /Script/BlueprintGraph.K2Node_Composite, Title = [ { Member = BoundGraph } ], ExecPattern = .Composite }
+GetSubsystem : UEGraphNodeSchema { Class = /Script/BlueprintGraph.K2Node_GetSubsystem, Title = [ { Member = CustomClass, Prefix = "Get " } ], ExecPattern = .Pure }
+GetSubsystemFromPC : UEGraphNodeSchema { Class = /Script/BlueprintGraph.K2Node_GetSubsystemFromPC, ExecPattern = .Pure }
+GetEngineSubsystem : UEGraphNodeSchema { Class = /Script/BlueprintGraph.K2Node_GetEngineSubsystem, ExecPattern = .Pure }

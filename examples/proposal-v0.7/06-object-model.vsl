@@ -1,0 +1,21 @@
+#[Asset{ class = "Blueprint" }, Version{ major = 1 }]
+package /demo/object
+
+#[Doc{ text = "Panel" }]
+Panel : Widget {
+    #[Doc{ text = "Title" }]
+    Title : Text = "Hi"
+
+    #[Doc{ text = "Link" }]
+    link : Link { from = Title, to = Panel }
+}
+
+Asset : Type {
+    fields = [ { name = "class", type = Text } ]
+}
+Version : Type {
+    fields = [ { name = "major", type = Int } ]
+}
+Doc : Type {
+    fields = [ { name = "text", type = Text } ]
+}

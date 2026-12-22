@@ -1,0 +1,9 @@
+package /ue/codecs/object_redirector
+using /ue/bootstrap/codec
+
+ObjectRedirectorTail : CodecSchema {
+    TargetClass = /Script/CoreUObject.ObjectRedirector
+    Endian = "little"
+
+    DestinationObject : CodecField { Wire = .PackageIndex }
+}

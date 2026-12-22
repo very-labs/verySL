@@ -1,0 +1,20 @@
+package /demo/tree
+
+#[Layout{ direction = column, gap = 8 }, Ui{ role = "dialog" }]
+Panel : Widget {
+    size = [640, 480]
+    title = "Settings"
+
+    children[
+        #[Doc{ text = "Title" }]
+        Title : Text {
+            text = "Settings"
+            anchor <- center
+        }
+        #[Doc{ text = "Retry" }]
+        Retry : Button {
+            label = "Retry"
+            on_click -> RetryClicked
+        }
+    ]
+}

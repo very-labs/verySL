@@ -1,0 +1,27 @@
+package /ue/nodes/blueprint/events
+
+Event : UEGraphNodeSchema {
+    Class = /Script/BlueprintGraph.K2Node_Event
+    Title = "Event"
+    ExecPattern = .Event
+    Expand = EventSignature
+}
+CustomEvent : UEGraphNodeSchema {
+    Class = /Script/BlueprintGraph.K2Node_CustomEvent
+    Title = "Custom Event"
+    ExecPattern = .Event
+    Expand = EventSignature
+}
+ActorEvent : UEGraphNodeSchema { Class = /Script/BlueprintGraph.K2Node_ActorBoundEvent, ExecPattern = .Event, Expand = EventSignature }
+ComponentEvent : UEGraphNodeSchema { Class = /Script/BlueprintGraph.K2Node_ComponentBoundEvent, Title = [ { Member = DelegatePropertyName }, { Member = ComponentPropertyName, Prefix = " (", Suffix = ")" } ], ExecPattern = .Event, Expand = EventSignature }
+InputAction : UEGraphNodeSchema { Class = /Script/BlueprintGraph.K2Node_InputAction, ExecPattern = .Event }
+InputActionEvent : UEGraphNodeSchema { Class = /Script/BlueprintGraph.K2Node_InputActionEvent, ExecPattern = .Event }
+InputAxisEvent : UEGraphNodeSchema { Class = /Script/BlueprintGraph.K2Node_InputAxisEvent, ExecPattern = .Event }
+InputAxisKeyEvent : UEGraphNodeSchema { Class = /Script/BlueprintGraph.K2Node_InputAxisKeyEvent, ExecPattern = .Event }
+InputVectorAxisEvent : UEGraphNodeSchema { Class = /Script/BlueprintGraph.K2Node_InputVectorAxisEvent, ExecPattern = .Event }
+InputKey : UEGraphNodeSchema { Class = /Script/BlueprintGraph.K2Node_InputKey, Title = [ { Member = InputKey, Field = KeyName } ], ExecPattern = .Event }
+InputKeyEvent : UEGraphNodeSchema { Class = /Script/BlueprintGraph.K2Node_InputKeyEvent, ExecPattern = .Event }
+InputTouch : UEGraphNodeSchema { Class = /Script/BlueprintGraph.K2Node_InputTouch, ExecPattern = .Event }
+InputTouchEvent : UEGraphNodeSchema { Class = /Script/BlueprintGraph.K2Node_InputTouchEvent, ExecPattern = .Event }
+EnhancedInputAction : UEGraphNodeSchema { Class = /Script/InputBlueprintNodes.K2Node_EnhancedInputAction, ExecPattern = .Event, Expand = ActionTitle }
+EnhancedInputActionEvent : UEGraphNodeSchema { Class = /Script/InputBlueprintNodes.K2Node_EnhancedInputActionEvent, ExecPattern = .Event }

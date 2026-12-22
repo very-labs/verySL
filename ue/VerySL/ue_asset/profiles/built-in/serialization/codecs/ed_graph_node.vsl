@@ -1,0 +1,23 @@
+package /ue/codecs/ed_graph_node
+using /ue/bootstrap/codec
+
+EdGraphNodeTail : CodecSchema {
+    TargetClass = /Script/Engine.EdGraphNode
+    Endian = "little"
+    Pins : CodecField { Wire = .Custom, CustomOp = ue.graph.pins }
+    DerivedTailHex : CodecField { Wire = .Custom, CustomOp = ue.graph.suffix }
+}
+
+EditablePinTail : CodecSchema {
+    TargetClass = /Script/BlueprintGraph.K2Node_EditablePinBase
+    Pins : CodecField { Wire = .Custom, CustomOp = ue.graph.pins }
+    UserDefinedPins : CodecField { Wire = .Custom, CustomOp = ue.graph.userPins }
+    DerivedTailHex : CodecField { Wire = .Custom, CustomOp = ue.graph.suffix }
+}
+
+CastTail : CodecSchema {
+    TargetClass = /Script/BlueprintGraph.K2Node_DynamicCast
+    Pins : CodecField { Wire = .Custom, CustomOp = ue.graph.pins }
+    PureState : CodecField { Wire = .ByteProperty, When { Custom = FortniteMainBranch, MinCustom = 85 } }
+    DerivedTailHex : CodecField { Wire = .Custom, CustomOp = ue.graph.suffix }
+}

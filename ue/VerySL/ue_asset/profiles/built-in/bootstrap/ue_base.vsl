@@ -1,0 +1,70 @@
+// UE Core Base Profile
+package /ue/bootstrap/core
+
+PackageMeta : Type {
+    kind = .decorator
+    target = [.entry]
+    fields = [
+        { name = "ue4_ver",  type = int32 }
+        { name = "ue5_ver",  type = int32 }
+        { name = "flags",    type = uint32 }
+        { name = "folder",   type = string }
+    ]
+}
+
+Export : Type {
+    kind = .decorator
+    target = [.entry]
+    fields = [
+        { name = "class_index", type = int32 }
+        { name = "super_index", type = int32 }
+        { name = "outer_index", type = int32 }
+        { name = "obj_flags",   type = uint32 }
+    ]
+}
+
+RawTail : Type {
+    kind = .decorator
+    target = [.entry]
+    fields = [
+        { name = "offset", type = uint64 }
+        { name = "size",   type = uint64 }
+    ]
+}
+
+UEPackage : Type {
+    kind = .node
+    fields = [
+        { name = "Tag",            type = uint32, dir = .in }
+        { name = "LegacyVer",      type = int32,  dir = .in }
+        { name = "UE4Ver",         type = int32,  dir = .in }
+        { name = "UE5Ver",         type = int32,  dir = .in }
+        { name = "LicenseeVer",    type = int32,  dir = .in }
+        { name = "Flags",          type = uint32, dir = .in }
+        { name = "Folder",         type = string, dir = .in }
+        { name = "SavedHash",      type = string, dir = .in }
+        { name = "CustomVersions", type = list,   dir = .in }
+    ]
+}
+
+UEImport : Type {
+    kind = .node
+    fields = [
+        { name = "ClassPackage", type = string, dir = .in }
+        { name = "ClassName",    type = string, dir = .in }
+        { name = "OuterIndex",   type = int32,  dir = .in }
+        { name = "ObjectName",   type = string, dir = .in }
+    ]
+}
+
+UEExport : Type {
+    kind = .node
+    fields = [
+        { name = "ObjectName",   type = string, dir = .in }
+        { name = "ClassIndex",   type = int32,  dir = .in }
+        { name = "SuperIndex",   type = int32,  dir = .in }
+        { name = "OuterIndex",   type = int32,  dir = .in }
+        { name = "ObjectFlags",  type = uint32, dir = .in }
+        { name = "TailHex",      type = string, dir = .in }
+    ]
+}

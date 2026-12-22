@@ -1,0 +1,30 @@
+package /std/ui
+
+Widget : Type {
+    domain = object
+    fields = [
+        { name = "children", type = [Widget] }
+        { name = "style", type = Style }
+    ]
+}
+
+doc : Meta {
+    target = [member, type, value]
+    fields = [
+        { name = "text", type = Text }
+        { name = "i18n", type = I18n }
+    ]
+    extends = [base]
+    open = false
+    merge = deep
+}
+
+I18n : Type {
+    fields = [ { name = "lang", type = Text } ]
+}
+
+layout : Rule {
+    stage = R4
+    match = "Widget"
+    emit = [ { kind = "tree" } ]
+}

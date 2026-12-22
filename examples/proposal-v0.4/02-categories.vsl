@@ -1,0 +1,26 @@
+package /demo/categories
+
+#[Theme{ color = "#FF0000" }]
+Retry : Button { label = "Retry" }
+#[!brand]
+Label : Text = "OK"
+
+Meta : Type {
+    fields = [ { name = "note", type = Text } ]
+}
+
+Theme : Type {
+    base = [Meta]
+    fields = [
+        { name = "color", type = Color }
+        { name = "padding", type = Int }
+    ]
+    open = true
+    merge = deep
+}
+
+!brand = [Theme{
+    note = "brand palette"
+    color = "#FF8800"
+    padding = 8
+}]

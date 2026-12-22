@@ -1,0 +1,21 @@
+package /demo/separators
+
+#[Doc{ text = "A" }, Range{ min = 0 }]
+#[!theme]
+A : Int = 1, B : Int = 2; C : Int = 3
+
+#[Doc{ text = "D" }]
+#[!theme, !layout] D : Int = 4; E : Int = 5
+
+Doc : Type {
+    fields = [ { name = "text", type = Text } ]
+}
+Range : Type {
+    fields = [ { name = "min", type = Int } ]
+}
+Theme : Type {
+    fields = [ { name = "color", type = Color } ]
+}
+
+!theme = [Theme{ color = "#FF8800" }]
+!layout = [{ gap = 8 }]

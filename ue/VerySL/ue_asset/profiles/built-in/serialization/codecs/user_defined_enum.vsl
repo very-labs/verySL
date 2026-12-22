@@ -1,0 +1,8 @@
+package /ue/codecs/user_defined_enum
+using /ue/bootstrap/codec
+
+UserDefinedEnumTail : CodecSchema {
+    TargetClass = /Script/Engine.UserDefinedEnum
+    DisplayNames : CodecField { Wire = .MapProperty, Key { Wire = .StrProperty }, Value { Wire = .StrProperty } }
+    CppForm : CodecField { Wire = .ByteProperty, When { MinUE4 = 500 } }
+}

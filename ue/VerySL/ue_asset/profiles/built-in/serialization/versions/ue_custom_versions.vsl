@@ -1,0 +1,21 @@
+// Well-known Unreal Engine CustomVersion GUID registry (pure .vsl)
+// Canonical FGuid A-B-C-D uppercase 32-hex form.
+package /ue/custom_versions
+
+CoreObject : string = "375EC13C06E448FBB50084F0262A717E"
+EditorObject : string = "E4B068EDF49442E9A231DA0B2E46BB41"
+FrameworkObject : string = "CFFC743F43B04480939114DF171D2073"
+RenderingObject : string = "12F88B9F88754AFCA67CD90C383ABD29"
+ReleaseObject : string = "9C54D522A8264FBE9421074661B482D0"
+BlueprintsObject : string = "B0D832E41F894F0DACCF7EB736FD4AA2"
+AnimObject : string = "AF43A65D7FD3494798733E8ED9C1BB05"
+SkeletalMesh : string = "D78A4A00E8584697BAA819B5487D46B4"
+PhysicsObject : string = "78F01B33EBEA4F98B9B484EACCB95AA2"
+SequencerObject : string = "7B5AE74CD2704C10A95857980B212A5A"
+MediaFrameworkObject : string = "6F0ED827A60948959C91998D90180EA4"
+Niagara : string = "FCF57AFA50764283B9A9E658FFA02D32"
+UE5MainStream : string = "697DD581E64F41ABAA4A51ECBEB7B628"
+UE5ReleaseStream : string = "D89B5E4224BD4D468412ACA8DF641779"
+UE5SpecialProjectStream : string = "59DA5D5212324948B878597870B8E98B"
+FortniteMainBranch : string = "601D1886AC644F84AA16D3DE0DEAC7D6"
+FortniteReleaseBranch : string = "E70863686B234C5884391B7016265E91"

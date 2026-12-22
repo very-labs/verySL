@@ -1,0 +1,173 @@
+(* ============================================================================
+   verySL v0.6 — ARCHIVED leading decorators (historical only)
+   ----------------------------------------------------------------------------
+   Historical v0.6 grammar. Use verysl.ebnf for the current grammar.
+
+   Annotations are decorators that precede an ident entry, either on the same
+   line or on one or more preceding lines. There are no trailing annotations:
+   a '@' after a completed entry is either the start of the next entry
+   (newline) or an error (same line). This removes the leading/trailing
+   ownership ambiguity.
+
+   Forms:
+     @{...}            default meta bag
+     @Type{...}        typed meta bag
+     @Type            flag
+     @Type(...)        single-value payload
+     @Type[...]        list payload
+     @!ref            reference (last in the decorator list)
+   ============================================================================ *)
+
+(* ----------------------------------------------------------------------------
+   Document
+   ---------------------------------------------------------------------------- *)
+
+document        = { frame } , { entry } , EOF ;
+
+frame           = ( "package" | "using" ) , ref , NEWLINE ;
+
+(* ----------------------------------------------------------------------------
+   Entries: decorators are a prefix
+   ---------------------------------------------------------------------------- *)
+
+entry           = [ decorators ] , [ head ] , [ params ] , [ tail ] ;
+
+decorators        = { inline-decorator } , { annotation-ref } ;
+
+inline-decorator  = "@" , [ ref ] ,
+                    [ block | list | "(" , [ value ] , ")" ] ;
+
+annotation-ref    = "@!" , ref ;
+
+(* ----------------------------------------------------------------------------
+   Heads, parameters, tails
+   ---------------------------------------------------------------------------- *)
+
+head            = ref , [ "<" , type-arg , { "," , type-arg } , [ "," ] , ">" ] ;
+
+params          = "(" , [ param , { sep , param } , [ sep ] ] , ")" ;
+
+param           = entry ;
+
+tail            = ":" , type , [ "=" , value | block | body ]
+                | "=" , value
+                | "<-" , value
+                | "->" , [ arrow-target ] , [ block ]
+                | "<->" , ref
+                | body
+                | value ;
+
+body            = "=>" , block ;
+
+(* ----------------------------------------------------------------------------
+   Values: pure data, no decorators
+   ---------------------------------------------------------------------------- *)
+
+value           = literal
+                | ref
+                | block
+                | list
+                | entry-value ;
+
+entry-value     = ref , [ "<" , type-arg , { "," , type-arg } , [ "," ] , ">" ] ,
+                  ( block | list | params ) ;
+
+literal         = INT | FLOAT | STRING | "nan" | "inf" | "-inf" ;
+
+block           = "{" , [ entry , { sep , entry } , [ sep ] ] , "}" ;
+list            = "[" , [ entry , { sep , entry } , [ sep ] ] , "]" ;
+sep             = "," | NEWLINE ;
+
+arrow-target    = ref | list ;
+
+(* ----------------------------------------------------------------------------
+   Types
+   ---------------------------------------------------------------------------- *)
+
+type            = type-head , { "<" , type-arg , { "," , type-arg } , [ "," ] , ">" } ;
+
+type-head       = ref
+                | "[" , elem-type , "]" , [ "[" , INT , "]" ]
+                | "(" , [ type , { "," , type } ] , ")" , [ "->" , type ] ;
+
+elem-type       = type , [ "{" , field-name , { "," , field-name } , [ "," ] , "}" ] ;
+
+type-arg        = type ;
+
+field-name      = name ;
+
+(* ----------------------------------------------------------------------------
+   References
+   ---------------------------------------------------------------------------- *)
+
+ref             = [ "/" | "." | ".." ] , addr ;
+
+addr            = seg , { "/" , seg } , [ "." , seg , { "." , seg } ] ;
+
+seg             = name , [ "#" , INT ] ;
+
+name            = IDENT | QIDENT ;
+
+(* ----------------------------------------------------------------------------
+   Lexical
+   ---------------------------------------------------------------------------- *)
+
+IDENT           = ( letter | "_" ) , { letter | digit | "_" } ;
+
+QIDENT          = "`" , { any-char-except-newline | "``" } , "`" ;
+
+INT             = "0" | ( digit1-9 ) , { digit } | "0x" , hexdigit , { hexdigit } ;
+
+FLOAT           = digit , { digit } , "." , digit , { digit } ,
+                    [ ( "e" | "E" ) , [ "+" | "-" ] , digit , { digit } ]
+                | digit , { digit } ,
+                    ( "e" | "E" ) , [ "+" | "-" ] , digit , { digit } ;
+
+STRING          = quoted-string | fenced-string ;
+
+quoted-string   = ( '"' , { escape | dq-char } , '"' )
+                | ( "'" , { escape | sq-char } , "'" ) ;
+
+fenced-string   = ( '"""' , [ info-tag ] , NEWLINE , { fence-line } , margin , '"""' )
+                | ( "'''" , [ info-tag ] , NEWLINE , { fence-line } , margin , "'''" ) ;
+
+escape          = "\\" , ( "\\" | '"' | "'" | "n" | "r" | "t" ) ;
+
+RESERVED        = "+" | "-" | "*" | "%" | "&" | "|" | "^" | "~" | "?" | "$" ;
+
+(* ----------------------------------------------------------------------------
+   Structural rules (normative, beyond the EBNF)
+   ----------------------------------------------------------------------------
+    1. Decorators are prefix-only. A completed entry has no trailing
+       decorators; a same-line '@' after it is E0134. A next-line '@' starts
+       the decorators of the next entry.
+    2. A decorator list binds to the next ident entry at the same nesting
+       level. Blank lines and comments are trivia. EOF, '}', ']' or a
+       headless entry before the host is E0133.
+    3. Inline decorators come first; '@!' references come last. An inline
+       decorator after a reference is E0134.
+    4. Forms:
+         @{...}       default meta bag
+         @Type{...}   typed meta bag
+         @Type       flag
+         @Type(...)   single-value payload
+         @Type[...]   list payload
+         @!ref       reference, no payload (E0131 if '=' or a payload follows)
+       '@' alone, or '@(...)'/'@[...]' without a type, is invalid: the default
+       meta form must be a block, '@{...}' (E0133/E0132).
+    5. Decorators do not use '='. '=' is only for typed scalar/reference
+       values and for bare fields inside a block.
+    6. Only an ident entry can be decorated. A bare value, bare block/list,
+       headless arrow or type position cannot (E0133).
+    7. An annotation's payload is pure data: no decorators anywhere inside it
+       (E0130). A general data object outside an annotation payload may
+       decorate its ident members.
+    8. Categories are ordinary Types. There is no meta block and no Category
+       bootstrap. The example categories are Types (Meta/Supplement/Info/
+       Annotation); new categories are new Types and need no parser change.
+    9. '@!ref' resolves via scope/using; forward and backward refs are
+       allowed. Undefined ref E0201; duplicate named definition E0308;
+       Type base cycle E0307.
+   10. Canonical output: one decorator per line, references last, host on its
+       own line. A same-line compact form is accepted on input.
+   ============================================================================ *)

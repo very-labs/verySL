@@ -1,0 +1,181 @@
+(* ============================================================================
+   verySL — grouped metadata and independent declarations
+   Companion to docs/spec.md and docs/metadata.md.
+   Metadata declarations live outside the object tree. Mounts always precede a host.
+   ============================================================================ *)
+
+(* ----------------------------------------------------------------------------
+   Document
+   ---------------------------------------------------------------------------- *)
+
+document        = { frame } , { member | metadata-decl } , EOF ;
+
+frame           = [ prefix-decorators ] , ( "package" | "using" ) , package-path , NEWLINE ;
+package-path    = "/" , name , { ( "/" | "." ) , name } ;
+
+(* ----------------------------------------------------------------------------
+   Entries: object members require names; list elements may be anonymous
+   ---------------------------------------------------------------------------- *)
+
+member          = [ prefix-decorators ] , head , [ params ] , [ tail ] ;
+entry           = member | [ prefix-decorators ] , tail ;
+
+prefix-decorators = decorator , { [ "," ] , decorator } ;
+decorator         = "#" , metadata-list ;
+metadata-decl     = "!" , metadata-name , "=" , metadata-list ;
+metadata-name     = name | decimal-id ;
+decimal-id        = "0" | digit1-9 , { digit } ;
+metadata-ref      = "!" , ( metadata-name | "/" , name , { ( "/" | "." ) , name } ) ;
+metadata-list     = "[" , { NEWLINE } , metadata-item , { metadata-sep , metadata-item } , [ metadata-sep ] , "]" ;
+metadata-sep      = "," , { NEWLINE } | NEWLINE , { NEWLINE } ;
+metadata-item     = metadata-ref | block | ref , [ block | list | "(" , [ value ] , ")" ] ;
+
+(* ----------------------------------------------------------------------------
+   Heads, parameters, tails
+   ---------------------------------------------------------------------------- *)
+
+head            = ref , [ "<" , type-arg , { "," , type-arg } , [ "," ] , ">" ] ;
+
+params          = "(" , [ param , { sep , param } , [ sep ] ] , ")" ;
+
+param           = entry ;
+
+tail            = ":" , type , [ "=" , value | block | list | body ]
+                | "=" , value
+                | "<-" , value
+                | "->" , [ arrow-target ] , [ block ]
+                | "<->" , ref
+                | body
+                | value ;
+
+body            = "=>" , ( block | list ) ;
+
+(* ----------------------------------------------------------------------------
+   Values: scalars/refs cannot be decorated; entry-value may have prefix decorators
+   ---------------------------------------------------------------------------- *)
+
+value           = literal
+                | ref
+                | block
+                | list
+                | entry-value ;
+
+entry-value     = [ prefix-decorators ] ,
+                  ref , [ "<" , type-arg , { "," , type-arg } , [ "," ] , ">" ] ,
+                  ( block | list | params ) ;
+
+literal         = INT | FLOAT | STRING | "nan" | "inf" | "-inf" ;
+
+block           = "{" , [ member , { sep , member } , [ sep ] ] , "}" ;
+list            = "[" , [ entry , { sep , entry } , [ sep ] ] , "]" ;
+sep             = "," | ";" | NEWLINE ;
+
+arrow-target    = ref | list ;
+
+(* ----------------------------------------------------------------------------
+   Types
+   ---------------------------------------------------------------------------- *)
+
+type            = type-head , { "<" , type-arg , { "," , type-arg } , [ "," ] , ">" } ;
+
+type-head       = ref
+                | "[" , elem-type , "]" , [ "[" , INT , "]" ]
+                | "(" , [ type , { "," , type } ] , ")" , [ "->" , type ] ;
+
+elem-type       = type , [ "{" , field-name , { "," , field-name } , [ "," ] , "}" ] ;
+
+type-arg        = type ;
+
+field-name      = name ;
+
+(* ----------------------------------------------------------------------------
+   References and names
+   ---------------------------------------------------------------------------- *)
+
+(* Unified addressing (VSL-D047):
+     /A/B       = absolute root path
+     ./A/B      = current package/namespace relative path
+     ../A       = exact parent path (supports ../../A)
+     .Member    = self scope member (or context enum in L3)
+     ..P        = smart outer/ancestor lookup (skips self; no '...P' -> E0115)
+     #N         = zero-based list position *)
+ref             = abs-ref | rel-path | self-ref | outer-ref | bare-ref ;
+
+abs-ref         = "/" , path-body ;
+
+rel-path        = ( "./" | "../" , { "../" } ) , path-body ;
+
+self-ref        = "." , member-body ;
+
+outer-ref       = ".." , member-body ;
+
+bare-ref        = path-body ;
+
+path-body       = seg , { ( "/" | "." ) , seg } ;
+
+member-body     = seg , { "." , seg } ;
+
+seg             = name | "#" , decimal-id ;
+
+name            = IDENT | QIDENT ;
+
+QIDENT          = "`" , { any-char-except-newline | "``" } , "`" ;
+
+IDENT           = ( letter | "_" ) , { letter | digit | "_" } ;
+
+(* ----------------------------------------------------------------------------
+   Lexical (unchanged from v0.3 unless noted)
+   ---------------------------------------------------------------------------- *)
+
+INT             = "0" | ( digit1-9 ) , { digit } | "0x" , hexdigit , { hexdigit } ;
+
+FLOAT           = digit , { digit } , "." , digit , { digit } ,
+                    [ ( "e" | "E" ) , [ "+" | "-" ] , digit , { digit } ]
+                | digit , { digit } ,
+                    ( "e" | "E" ) , [ "+" | "-" ] , digit , { digit } ;
+
+STRING          = quoted-string | fenced-string ;
+
+quoted-string   = ( '"' , { escape | dq-char } , '"' )
+                | ( "'" , { escape | sq-char } , "'" ) ;
+
+fenced-string   = ( '"""' , [ info-tag ] , NEWLINE , { fence-line } , margin , '"""' )
+                | ( "'''" , [ info-tag ] , NEWLINE , { fence-line } , margin , "'''" ) ;
+
+escape          = "\\" , ( "\\" | '"' | "'" | "n" | "r" | "t" ) ;
+
+RESERVED        = "+" | "-" | "*" | "%" | "&" | "|" | "^" | "~" | "?" | "$" | "@" ;
+
+(* ----------------------------------------------------------------------------
+   Structural rules (normative, beyond the EBNF)
+   ----------------------------------------------------------------------------
+    1. Quoted ident: backticks must pair; no raw newline; a backtick inside is
+       written '``'; empty or unterminated is E0107. A quoted ident is one
+       atomic segment: '.', '/', '#', '@', spaces inside are literal.
+    2. Prefix decorators may span lines, blank lines and comments. They bind to
+       the next Entry at the same nesting level (including named declarations,
+       anonymous flow calls, bare arrows '<-', value-position entry-values, and
+       frame targets). EOF, '}', ']', ')' or a bare scalar/ref before the host
+       is E0133.
+    3. All mounts use the adjacent tokens '#[' and precede their host (E0135).
+    4. Root and object members require names (E0104) unique per scope (E0202).
+    5. A comma between prefix groups is optional; one before the host is E0136.
+    6. '#N' is one path segment with no internal whitespace. N is a decimal
+       index below 4294967295. A name cannot take an index suffix.
+    7. Lists allow repeated names. All elements, named or anonymous, use
+       their zero-based position. Singletons are never implicitly unwrapped.
+    8. Any Entry (including anonymous flow nodes, bare '<-', and inline
+       entry-values) can be decorated. Pure scalars, bare refs, and type
+       positions cannot (E0133).
+    9. An annotation's payload is pure data: no decorators anywhere inside it
+       (E0130). A general data object outside an annotation payload may
+       decorate its member entries.
+   10. Categories are ordinary Types. There is no meta block and no Category
+       bootstrap. The example categories are Types (Meta/Supplement/Info/
+       Annotation); new categories are new Types and need no parser change.
+   11. A declaration is top-level only. Name and number references resolve
+       within this document; only absolute named references span documents.
+   12. Forward references are allowed; cycles and duplicate declarations are not.
+   13. Metadata lists are nonempty. A final comma inside the list is legal.
+   14. Canonical output writes declarations after ordinary entries.
+   ============================================================================ *)

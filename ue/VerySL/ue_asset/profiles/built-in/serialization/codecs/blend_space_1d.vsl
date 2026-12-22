@@ -1,0 +1,11 @@
+package /ue/codecs/blend_space_1d
+using /ue/bootstrap/codec
+
+BlendSpace1DTail : CodecSchema {
+    TargetClass = /Script/Engine.BlendSpace1D
+    Endian = "little"
+
+    AxisName       : CodecField { Wire = .NameProperty }
+    SampleIndices  : CodecField { Wire = .ArrayProperty, Element { Wire = .IntProperty } }
+    GridWeights    : CodecField { Wire = .Custom, CustomOp = ue.compressed_grid, When { AnyFlags = 8 } }
+}

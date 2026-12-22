@@ -1,0 +1,9 @@
+package /ue/codecs/material_instance_constant
+using /ue/bootstrap/codec
+
+MaterialInstanceConstantTail : CodecSchema {
+    TargetClass = /Script/Engine.MaterialInstanceConstant
+    bHasStaticPermutationResource : CodecField { Wire = .Bool32 }
+    SavedCachedData : CodecField { Wire = .Bytes, When { Custom = UE5MainStream, MinCustom = 36 } }
+    ThinSurfaceOverride : CodecField { Wire = .ByteProperty, When { Custom = UE5MainStream, MinCustom = 99 } }
+}

@@ -1,0 +1,11 @@
+package /ue/codecs/curve_float
+using /ue/bootstrap/codec
+
+CurveFloatTail : CodecSchema {
+    TargetClass = /Script/Engine.CurveFloat
+    DefaultValue : CodecField { Wire = .FloatProperty }
+    PreInfinityExtrap : CodecField { Wire = .ByteProperty }
+    PostInfinityExtrap : CodecField { Wire = .ByteProperty }
+    KeyTimes : CodecField { Wire = .ArrayProperty, Element { Wire = .FloatProperty } }
+    KeyValues : CodecField { Wire = .ArrayProperty, Element { Wire = .FloatProperty } }
+}

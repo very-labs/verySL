@@ -1,0 +1,89 @@
+// Declarative Asset Serialization / Binary Codec Profile (pure .vsl, zero hardcoding)
+// Demonstrates defining versioned asset schemas, field wire encodings, R3 expansion
+// into low-level codec ops, and declarative R4 backend Bindings.
+package /std/schema_codec
+
+Serializable : Trait {}
+
+Version : Type {
+    kind = .decorator
+    target = [.entry]
+    fields = [
+        { name = "since", type = uint32, required = true }
+    ]
+}
+
+Align : Type {
+    kind = .decorator
+    target = [.entry]
+    fields = [
+        { name = "bytes", type = uint32, required = true }
+    ]
+}
+
+WireKind : Type {
+    kind = .enum
+    values = ["varint", "fixed32", "fixed64", "utf8", "blob", "nested"]
+}
+
+AssetRecord : Type {
+    kind = .node
+    traits = [Serializable]
+    fields = [
+        { name = "Magic",   type = string, dir = .in, required = true }
+        { name = "Version", type = uint32, dir = .in, required = true }
+        { name = "Codec",   type = string, dir = .in }
+    ]
+}
+
+FieldSpec : Type {
+    kind = .node
+    fields = [
+        { name = "Tag",  type = uint32, dir = .in, required = true }
+        { name = "Wire", type = string, dir = .in, required = true }
+    ]
+}
+
+// Low-level expanded codec IR ops
+WireHeaderOp : Type { kind = .node }
+WireFieldOp  : Type { kind = .node }
+CustomBlobOp : Type { kind = .node }
+
+// R3: Expand every Serializable AssetRecord into a header op + per-in-field wire ops
+ExpandAssetHeader : Rule {
+    stage = .R3
+    match = "trait:Serializable"
+    emit = [
+        { kind = .emit_node, name = "${.name}_Header_${.Magic}", type = "WireHeaderOp" }
+        { kind = .emit_edge, from = ".", to = "${.name}_Header_${.Magic}", edge_kind = .out }
+        { kind = .replace }
+    ]
+}
+
+ExpandFieldSpec : Rule {
+    stage = .R3
+    match = "FieldSpec"
+    emit = [
+        { kind = .emit_node, name = "${.name}_Wire_${.Tag}", type = "WireFieldOp" }
+        { kind = .replace }
+    ]
+}
+
+// R4 Declarative Backend Bindings (standard codec ops need zero C++ hardcoding!)
+BindWireHeader : Binding {
+    op = "WireHeaderOp"
+    target = "codec_ir"
+    lower_to = "codec.emit_header"
+    params_map {
+        sym = ".name"
+    }
+}
+
+BindWireField : Binding {
+    op = "WireFieldOp"
+    target = "codec_ir"
+    lower_to = "codec.emit_field"
+    params_map {
+        sym = ".name"
+    }
+}

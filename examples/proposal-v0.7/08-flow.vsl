@@ -1,0 +1,30 @@
+package /demo/flow
+
+// Execution flow: any Entry (anonymous call, bare return, inline call) may attach prefix meta
+#[Doc{ text = "Armor calculation" }]
+ComputeArmor(Agility: Int, Base: Int) => [
+    #[Layout{ x = 100, y = 200 }]
+    PrintString { InString = "Start" }
+
+    #[Layout{ x = 300, y = 200 }]
+    Temp <- Add {
+        A <- Agility
+        B <- #[Layout{ x = 220, y = 260 }] Clamp { V <- Base, Min = 0, Max = 100 }
+    }
+
+    #[Layout{ x = 500, y = 200 }]
+    Result <- Multiply { A <- ComputeArmor.#1, B = 2 }
+
+    #[Layout{ x = 700, y = 200 }]
+    <- ComputeArmor.#2
+]
+
+Doc : Type {
+    fields = [ { name = "text", type = Text } ]
+}
+Layout : Type {
+    fields = [
+        { name = "x", type = Int }
+        { name = "y", type = Int }
+    ]
+}

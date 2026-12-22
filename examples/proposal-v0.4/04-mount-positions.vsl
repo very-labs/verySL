@@ -1,0 +1,24 @@
+package /demo/positions
+
+#[Doc{ text = "a" }]
+A : Int = 1
+#[!theme]
+B
+#[Out]
+C : Int
+#[!theme]
+D { x = 1 }
+#[Doc{ text = "e" }]
+E : Int = 2
+
+Doc : Type {
+    fields = [ { name = "text", type = Text } ]
+}
+Theme : Type {
+    fields = [ { name = "color", type = Color } ]
+}
+Out : Type { }
+
+!theme = [Theme{
+    color = "#FF8800"
+}]

@@ -1,0 +1,34 @@
+package /demo/basic
+
+#[Doc{
+    text = "Health"
+    i18n = { lang = "zh" }
+}, Range{ min = 0, max = 999 }, !theme]
+Health : Int = 100
+
+#[!theme]
+Title : Text = "Hello"
+
+Doc : Type {
+    fields = [
+        { name = "text", type = Text }
+        { name = "i18n", type = I18n }
+    ]
+}
+
+Range : Type {
+    fields = [
+        { name = "min", type = Int }
+        { name = "max", type = Int }
+    ]
+}
+
+Theme : Type {
+    base = [Doc]
+    fields = [ { name = "color", type = Color } ]
+}
+
+!theme = [Theme{
+    text = "Theme"
+    color = "#FF8800"
+}]

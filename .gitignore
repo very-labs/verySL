@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Build outputs
+/build/
+/dist/
+/out/
+*.obj
+*.o
+*.exe
+
+# System / tools
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# verySL tool outputs
+*.vsltmp
+/.cache/
+
+# Local Release benchmark builds
+/build-release/

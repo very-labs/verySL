@@ -1,0 +1,59 @@
+// Declarative Binary Codec Meta-Profile (pure .vsl)
+// Any asset tail layout is described as a `CodecSchema` entry with ordered `CodecField` items.
+package /ue/bootstrap/codec
+
+CodecWire : Type {
+    kind = .enum
+    values = [
+        "Int8Property", "Int16Property", "IntProperty", "Int64Property",
+        "ByteProperty", "UInt16Property", "UInt32Property", "UInt64Property",
+        "FloatProperty", "DoubleProperty", "Bool32",
+        "StrProperty", "NameProperty", "PackageIndex",
+        "Bytes", "ArrayProperty", "MapProperty", "Guid", "Custom"
+    ]
+}
+
+CodecSchema : Type {
+    kind = .node
+    fields = [
+        { name = "TargetClass", type = ref, dir = .in, required = true }
+        { name = "Endian",      type = string, dir = .in }
+        { name = "Prefix",      type = string, dir = .in }
+    ]
+}
+
+CodecGuard : Type {
+    kind = .node
+    fields = [
+        { name = "MinUE4", type = int, dir = .in }
+        { name = "MinUE5", type = int, dir = .in }
+        { name = "MinLegacy", type = int, dir = .in }
+        { name = "AnyFlags", type = int, dir = .in }
+        { name = "Custom", type = ref, dir = .in }
+        { name = "MinCustom", type = int, dir = .in }
+        { name = "HasCustom", type = ref, dir = .in }
+        { name = "MissingCustom", type = ref, dir = .in }
+    ]
+}
+
+CodecLayout : Type {
+    kind = .node
+    fields = [
+        { name = "Wire", type = CodecWire, dir = .in, required = true }
+        { name = "Element", type = CodecLayout, dir = .in }
+        { name = "Key", type = CodecLayout, dir = .in }
+        { name = "Value", type = CodecLayout, dir = .in }
+    ]
+}
+
+CodecField : Type {
+    kind = .node
+    fields = [
+        { name = "Wire",      type = CodecWire, dir = .in, required = true }
+        { name = "Element",   type = CodecLayout, dir = .in }
+        { name = "Key",       type = CodecLayout, dir = .in }
+        { name = "Value",     type = CodecLayout, dir = .in }
+        { name = "When",      type = CodecGuard, dir = .in }
+        { name = "CustomOp",  type = ref, dir = .in }
+    ]
+}

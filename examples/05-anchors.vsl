@@ -1,0 +1,15 @@
+package /demo/anchors
+
+#[!theme]
+Title : Text {
+    text = "Hello"
+}
+
+Theme : Type {
+    fields = [
+        { name = "color", type = Text }
+        { name = "size", type = Int }
+    ]
+}
+
+!theme = [Theme{ color = "#FF8800", size = 24 }]

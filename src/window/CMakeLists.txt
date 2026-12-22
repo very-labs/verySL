@@ -1,0 +1,17 @@
+add_library(vsl_window STATIC src/timeline.cpp src/window.cpp src/packet.cpp)
+add_library(verySL::vsl_window ALIAS vsl_window)
+target_compile_features(vsl_window PUBLIC cxx_std_20)
+find_package(Threads REQUIRED)
+target_link_libraries(vsl_window PUBLIC vsl_blob Threads::Threads)
+target_include_directories(vsl_window PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
+if(VSL_BUILD_TESTS)
+    add_executable(test_window ${PROJECT_SOURCE_DIR}/tests/cpp/test_window.cpp)
+    target_link_libraries(test_window PRIVATE vsl_window Threads::Threads)
+    add_test(NAME vsl_window COMMAND test_window)
+endif()
+if(VSL_INSTALL)
+    install(TARGETS vsl_window EXPORT verySLTargets ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+    install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+endif()

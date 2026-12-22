@@ -1,0 +1,30 @@
+package /demo/inline_ref
+
+#[Doc{
+    text = "Health"
+    i18n = { lang = "zh" }
+}, !theme]
+Health : Int = 100
+
+#[!theme]
+Title : Text = "Hello"
+
+Doc : Type {
+    target = [member, type, value]
+    fields = [
+        { name = "text", type = Text }
+        { name = "i18n", type = I18n }
+    ]
+}
+
+Theme : Type {
+    base = [Doc]
+    fields = [
+        { name = "color", type = Color }
+    ]
+}
+
+!theme = [Theme{
+    text = "Theme"
+    color = "#FF8800"
+}]

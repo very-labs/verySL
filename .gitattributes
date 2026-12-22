@@ -1,0 +1,5 @@
+* text=auto eol=lf
+*.vsl text eol=lf
+*.md  text eol=lf
+*.py  text eol=lf
+*.ebnf text eol=lf

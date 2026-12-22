@@ -1,0 +1,5 @@
+package /game/readers
+ItemTail : CodecSchema {
+    TargetClass = "/Script/TestModule.Item"
+    Value : CodecField { Wire = .ByteProperty }
+}
