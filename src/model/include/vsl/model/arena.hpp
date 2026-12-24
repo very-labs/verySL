@@ -80,6 +80,7 @@ enum class ValueKind : u8 {
     Mount = 9,
     Entry = 10,
     Eval = 11,       // `${ref}` value-position evaluation reference
+    DataRef = 12,    // `@...` textual raw data reference with optional digest
 };
 
 enum class MountPayloadKind : u8 {
@@ -161,6 +162,14 @@ struct TypeRec {
     u32 a = 0;
     u32 b = 0;
     u32 c = 0;
+    u32 span = 0;
+};
+
+struct DataRefRec {
+    u32 locator = 0;      // StringId: "#0" | "a9858ab4..." | "textures/icon.png"
+    u32 params = 0;       // ContainerId (ContainerKind::Paren), or 0
+    u32 digest_algo = 0;  // StringId: "blake3" | "iohash" | "sha256", or 0
+    u32 digest_hex = 0;   // StringId: hex digest, or 0
     u32 span = 0;
 };
 
@@ -255,6 +264,7 @@ public:
     u32 add_ref(const RefRec& r);
     u32 add_type(const TypeRec& t);
     u32 add_value(const ValueRec& v);
+    u32 add_data_ref(const DataRefRec& d);
     u32 add_tail(const TailRec& t);
     u32 add_mount(const MountRec& m);
     u32 add_container(const ContainerRec& c);
@@ -296,6 +306,7 @@ public:
     u32 clone_type_from(const Model& src, u32 src_type_id);
     u32 clone_type_from_raw(const Model& src, u32 src_type_id);
     u32 clone_ref_from(const Model& src, u32 src_ref_id);
+    u32 clone_data_ref_from(const Model& src, u32 src_data_ref_id);
 
     // Structural equality (ignores spans and arena allocation order).
     bool frame_equals(const Model& other) const;
@@ -372,6 +383,7 @@ public:
     std::vector<RefRec> refs;
     std::vector<TypeRec> types;
     std::vector<ValueRec> values;
+    std::vector<DataRefRec> data_refs;
     std::vector<TailRec> tails;
     std::vector<MountRec> mounts;
     std::vector<ContainerRec> containers;
@@ -385,6 +397,7 @@ private:
     bool eq_ref(u32 a, const Model& o, u32 b) const;
     bool eq_type(u32 a, const Model& o, u32 b) const;
     bool eq_value(u32 a, const Model& o, u32 b) const;
+    bool eq_data_ref(u32 a, const Model& o, u32 b) const;
     bool eq_tail(u32 a, const Model& o, u32 b) const;
     bool eq_mount(u32 a, const Model& o, u32 b) const;
     bool eq_container(u32 a, const Model& o, u32 b) const;

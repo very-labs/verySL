@@ -309,6 +309,7 @@ private:
                 break;
             }
             case ValueKind::String:
+            case ValueKind::DataRef:
                 rec[1] = sid(static_cast<u32>(v.payload));
                 break;
             case ValueKind::Ref:

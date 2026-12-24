@@ -19,7 +19,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - uses: actions/setup-python@v5
         with:
@@ -57,7 +57,7 @@ jobs:
       - name: Build and consume isolated runtime SDK
         shell: bash
         run: |
-          cmake -S . -B runtime -DVSL_RUNTIME_ONLY=ON -DVSL_WITH_LORE=ON -DCMAKE_BUILD_TYPE=MinSizeRel
+          cmake -S . -B runtime -DVSL_RUNTIME_ONLY=ON -DVSL_WITH_LORE=OFF -DCMAKE_BUILD_TYPE=MinSizeRel
           cmake --build runtime --config MinSizeRel --parallel
           cmake --install runtime --config MinSizeRel --prefix sdk
           cmake -S tests/runtime_sdk -B smoke -DCMAKE_BUILD_TYPE=MinSizeRel -DCMAKE_PREFIX_PATH="${{ github.workspace }}/sdk"
@@ -81,7 +81,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - uses: actions/setup-python@v5
         with:
@@ -112,7 +112,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Install SQLite3 development library
         run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev
@@ -145,7 +145,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Configure CMake (VSL_MUTATION_CHECKS=ON)
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DVSL_MUTATION_CHECKS=ON
@@ -161,7 +161,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Run prototype unit tests
         run: python3 -m unittest discover -s prototype -v

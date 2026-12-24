@@ -258,6 +258,31 @@ private:
             case ValueKind::NegInf: return std::string("-inf");
             case ValueKind::Ref: return m_.format_ref(static_cast<u32>(v.payload));
             case ValueKind::Eval: return "${" + m_.format_ref(static_cast<u32>(v.payload)) + "}";
+            case ValueKind::DataRef: {
+                const u32 dr_id = static_cast<u32>(v.payload);
+                if (dr_id == kNullId || dr_id >= m_.data_refs.size()) return std::string("@");
+                const auto& d = m_.data_refs[dr_id];
+                auto loc = m_.str(d.locator);
+                bool bare = !loc.empty();
+                for (unsigned char c : loc) {
+                    const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                                    (c >= '0' && c <= '9') || c == '_' || c == '.' ||
+                                    c == ':' || c == '/' || c == '#' || c == '-' ||
+                                    c == '[' || c == ']';
+                    if (!ok) { bare = false; break; }
+                }
+                std::string out = "@" + (bare ? std::string(loc) : print_string(loc, 0));
+                if (d.params) {
+                    if (auto inl = render_inline_container(d.params)) out += *inl;
+                    else return std::nullopt;
+                }
+                if (d.digest_hex) {
+                    out += "#";
+                    if (d.digest_algo) out += std::string(m_.str(d.digest_algo)) + ":";
+                    out += std::string(m_.str(d.digest_hex));
+                }
+                return out;
+            }
             case ValueKind::Container: return render_inline_container(static_cast<u32>(v.payload));
             case ValueKind::Mount: return std::nullopt;
             case ValueKind::Entry: return render_inline_entry(static_cast<u32>(v.payload), true);
@@ -436,6 +461,28 @@ private:
             case ValueKind::NegInf: return "-inf";
             case ValueKind::Ref: return m_.format_ref(static_cast<u32>(v.payload));
             case ValueKind::Eval: return "${" + m_.format_ref(static_cast<u32>(v.payload)) + "}";
+            case ValueKind::DataRef: {
+                const u32 dr_id = static_cast<u32>(v.payload);
+                if (dr_id == kNullId || dr_id >= m_.data_refs.size()) return "@";
+                const auto& d = m_.data_refs[dr_id];
+                auto loc = m_.str(d.locator);
+                bool bare = !loc.empty();
+                for (unsigned char c : loc) {
+                    const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                                    (c >= '0' && c <= '9') || c == '_' || c == '.' ||
+                                    c == ':' || c == '/' || c == '#' || c == '-' ||
+                                    c == '[' || c == ']';
+                    if (!ok) { bare = false; break; }
+                }
+                std::string out = "@" + (bare ? std::string(loc) : print_string(loc, 0));
+                if (d.params) out += render_container(d.params, indent);
+                if (d.digest_hex) {
+                    out += "#";
+                    if (d.digest_algo) out += std::string(m_.str(d.digest_algo)) + ":";
+                    out += std::string(m_.str(d.digest_hex));
+                }
+                return out;
+            }
             case ValueKind::Container: return render_container(static_cast<u32>(v.payload), indent);
             case ValueKind::Mount: return "#[" + render_mount_item(static_cast<u32>(v.payload), indent) + "]";
             case ValueKind::Entry: return render_entry(static_cast<u32>(v.payload), indent, true);

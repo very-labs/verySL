@@ -1,0 +1,49 @@
+# verySL
+
+> Minimalist, self-describing, strongly typed structural description language paired with a C11 / C++20 library suite for configs, node graphs, workflows, asset relationships, and runtime state.
+
+verySL keeps zero domain keywords in its core parser: structure, addressing, values, and relations are universal, while domain semantics are supplied via Schema, Profile, and Rules.
+
+## Getting Started
+
+- [README.md](README.md): Project overview, syntax at a glance, quick start, CMake targets, and CLI examples
+- [README.zh-CN.md](README.zh-CN.md): Simplified Chinese README
+- [AGENTS.md](AGENTS.md): Build/test commands, architectural boundaries, and contributor rules
+- [docs/README.md](docs/README.md): Full English documentation index
+- [docs/README.zh-CN.md](docs/README.zh-CN.md): Full Simplified Chinese documentation index
+
+## Normative Specification & Grammar
+
+- [docs/reference-spec.md](docs/reference-spec.md): Formal language specification (RFC 2119 style, addressing, metadata, diagnostics)
+- [grammar/verysl.ebnf](grammar/verysl.ebnf): Authoritative EBNF grammar
+- [docs/wire-format.md](docs/wire-format.md): `.vslb` binary wire format
+- [docs/metadata.md](docs/metadata.md): Grouped `#[...]` metadata and top-level `!Name` declarations
+- [docs/c-abi.md](docs/c-abi.md): Stable C11 ABI and `vsl_get_api` module table contract
+
+## Architecture & Core Guides
+
+- [docs/positioning.md](docs/positioning.md): Language positioning and design principles
+- [docs/architecture.md](docs/architecture.md): Layered system architecture
+- [docs/decisions.md](docs/decisions.md): Recorded design decisions
+- [docs/api-guide.md](docs/api-guide.md): C and C++ API map
+- [docs/use-cases.md](docs/use-cases.md): Runnable examples and usage patterns
+- [docs/language-package-vfs.md](docs/language-package-vfs.md): Package namespace and VFS model
+- [docs/runtime-bind.md](docs/runtime-bind.md): Runtime memory binding and sync (`vsl_bind`, AoS/SoA/ECS)
+- [docs/versioning.md](docs/versioning.md): Versioning model
+- [docs/version-store.md](docs/version-store.md): Version store interface and registry
+- [docs/shipping-bake-architecture.md](docs/shipping-bake-architecture.md): Incremental `bake` and release pack architecture
+
+## Key Code & Examples
+
+- [CMakeLists.txt](CMakeLists.txt): Build options, targets, install exports, and CTest registration
+- [src/c_api/include/vsl/vsl_base.h](src/c_api/include/vsl/vsl_base.h): Public C11 ABI entry point
+- [src/c_api/include/vsl/vsl.hpp](src/c_api/include/vsl/vsl.hpp): C++20 RAII wrapper over the C ABI
+- [examples/sdk/deliver.c](examples/sdk/deliver.c): C11 offline pack delivery and read example
+- [examples/sdk/validate.cpp](examples/sdk/validate.cpp): C++20 compose and Schema validation example
+- [examples/sdk/reload.cpp](examples/sdk/reload.cpp): C++20 generation-safe hot reload example
+- [prototype/vsl.py](prototype/vsl.py): Non-normative Python reference prototype
+
+## Optional Domain Extensions
+
+- [ue/VerySL/README.md](ue/VerySL/README.md): Unreal Engine plugin and offline asset/blueprint extension
+- [ue/VerySL/ue_asset/README.md](ue/VerySL/ue_asset/README.md): Engine-agnostic UE asset representation library

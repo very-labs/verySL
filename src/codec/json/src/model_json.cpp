@@ -135,6 +135,7 @@ const char* vkind_name(ValueKind k) {
         case ValueKind::Inf: return "inf";
         case ValueKind::NegInf: return "neginf";
         case ValueKind::String: return "string";
+        case ValueKind::DataRef: return "dataref";
         case ValueKind::Ref: return "ref";
         case ValueKind::Eval: return "eval";
         case ValueKind::Container: return "container";
@@ -152,6 +153,7 @@ bool parse_vkind(std::string_view s, ValueKind& out) {
     if (s == "inf") { out = ValueKind::Inf; return true; }
     if (s == "neginf") { out = ValueKind::NegInf; return true; }
     if (s == "string") { out = ValueKind::String; return true; }
+    if (s == "dataref") { out = ValueKind::DataRef; return true; }
     if (s == "ref") { out = ValueKind::Ref; return true; }
     if (s == "eval") { out = ValueKind::Eval; return true; }
     if (s == "container") { out = ValueKind::Container; return true; }
@@ -270,6 +272,19 @@ Value enc_value(const Model& m, u32 id) {
         case ValueKind::String:
             out.set("v", Value::string(std::string(m.str(static_cast<u32>(v.payload)))));
             break;
+        case ValueKind::DataRef: {
+            const u32 dr_id = static_cast<u32>(v.payload);
+            if (dr_id != kNullId && dr_id < m.data_refs.size()) {
+                const auto& d = m.data_refs[dr_id];
+                Value obj = Value::object();
+                obj.set("locator", Value::string(std::string(m.str(d.locator))));
+                if (d.params) obj.set("params", enc_container(m, d.params));
+                if (d.digest_algo) obj.set("algo", Value::string(std::string(m.str(d.digest_algo))));
+                if (d.digest_hex) obj.set("digest", Value::string(std::string(m.str(d.digest_hex))));
+                out.set("v", std::move(obj));
+            }
+            break;
+        }
         case ValueKind::Ref:
         case ValueKind::Eval:
             out.set("v", enc_ref(m, static_cast<u32>(v.payload)));
@@ -546,6 +561,23 @@ bool dec_value(Ctx& c, const Value& v, u32& out) {
             const Value* f = field(v, "v");
             if (!f || f->kind != Value::Kind::String) return c.fail("value string: missing v");
             r.payload = c.m->intern_string(f->s);
+            break;
+        }
+        case ValueKind::DataRef: {
+            const Value* f = field(v, "v");
+            if (!f || f->kind != Value::Kind::Object) return c.fail("value dataref: missing object v");
+            DataRefRec dr;
+            std::string s;
+            if (!str_field(*f, "locator", s)) return c.fail("value dataref: missing locator");
+            dr.locator = c.m->intern_string(s);
+            if (const Value* pf = field(*f, "params")) {
+                u32 cid = kNullId;
+                if (!dec_container(c, *pf, cid)) return false;
+                dr.params = cid;
+            }
+            if (str_field(*f, "algo", s)) dr.digest_algo = c.m->intern_string(s);
+            if (str_field(*f, "digest", s)) dr.digest_hex = c.m->intern_string(s);
+            r.payload = c.m->add_data_ref(dr);
             break;
         }
         case ValueKind::Ref:

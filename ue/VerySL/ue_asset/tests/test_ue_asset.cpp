@@ -1,5 +1,9 @@
+#include "vsl/ext/ue_asset/atomic_write.hpp"
+#include "vsl/ext/ue_asset/bootstrap_registry.hpp"
 #include "vsl/ext/ue_asset/codec_runtime.hpp"
+#include "vsl/ext/ue_asset/dirty_manifest.hpp"
 #include "vsl/ext/ue_asset/package.hpp"
+#include "vsl/ext/ue_asset/payload_index.hpp"
 #include "vsl/ext/ue_asset/tagged_props.hpp"
 #include "vsl/ext/ue_asset/ue_extension.hpp"
 #include "vsl/lsp/session.hpp"
@@ -1289,6 +1293,794 @@ static void test_read_extensions() {
     check(reg.read_export_tail(pkg, exp, zero).status == Status::Unregistered, "unknown class keeps raw tail");
 }
 
+static void test_real_uasset_incremental_rewrite_and_saved_hash() {
+    auto pu32 = [](std::vector<u8>& b, u32 v) {
+        size_t o = b.size(); b.resize(o + 4); std::memcpy(b.data() + o, &v, 4);
+    };
+    auto pi32 = [&](std::vector<u8>& b, i32 v) { u32 u = 0; std::memcpy(&u, &v, 4); pu32(b, u); };
+    auto pu64 = [](std::vector<u8>& b, u64 v) {
+        size_t o = b.size(); b.resize(o + 8); std::memcpy(b.data() + o, &v, 8);
+    };
+    auto pi64 = [&](std::vector<u8>& b, std::int64_t v) { u64 u = 0; std::memcpy(&u, &v, 8); pu64(b, u); };
+    auto pfstr = [&](std::vector<u8>& b, std::string_view s) {
+        if (s.empty()) { pi32(b, 0); return; }
+        pi32(b, static_cast<i32>(s.size() + 1));
+        b.insert(b.end(), s.begin(), s.end());
+        b.push_back(0);
+    };
+    auto pfname = [&](std::vector<u8>& b, i32 idx) { pi32(b, idx); pi32(b, 0); };
+    auto ptype = [&](std::vector<u8>& b, i32 idx, i32 inner) { pfname(b, idx); pi32(b, inner); };
+
+    // NameMap: 0=None, 1=Title, 2=StrProperty, 3=Health, 4=IntProperty, 5=Stats, 6=StructProperty, 7=FStats, 8=ObjA, 9=ObjB
+    const std::vector<std::string> names = {
+        "None", "Title", "StrProperty", "Health", "IntProperty",
+        "Stats", "StructProperty", "FStats", "ObjA", "ObjB"
+    };
+
+    // Export 0: UE5.4+ tagged props: Title="Hi", Stats={Health=42}, None
+    std::vector<u8> struct_body;
+    pfname(struct_body, 3);
+    ptype(struct_body, 4, 0);
+    pi32(struct_body, 4);
+    struct_body.push_back(0);
+    pi32(struct_body, 42);
+    pfname(struct_body, 0);
+
+    std::vector<u8> exp0;
+    exp0.push_back(0);  // control_ext
+    pfname(exp0, 1);
+    ptype(exp0, 2, 0);
+    std::vector<u8> hi = encode_fstring_bytes("Hi");
+    pi32(exp0, static_cast<i32>(hi.size()));
+    exp0.push_back(0);
+    exp0.insert(exp0.end(), hi.begin(), hi.end());
+    pfname(exp0, 5);
+    ptype(exp0, 6, 1);
+    ptype(exp0, 7, 0);
+    pi32(exp0, static_cast<i32>(struct_body.size()));
+    exp0.push_back(0);
+    exp0.insert(exp0.end(), struct_body.begin(), struct_body.end());
+    pfname(exp0, 0);
+    const std::vector<u8> exp0_tail = {0xDE, 0xAD, 0xBE, 0xEF};
+    exp0.insert(exp0.end(), exp0_tail.begin(), exp0_tail.end());
+
+    const std::vector<u8> exp1 = {0x11, 0x22, 0x33, 0x44, 0x55};
+    const std::vector<u8> trailer = {0xAA, 0xBB, 0xCC, 0xDD, 0xC1, 0x83, 0x2A, 0x9E};
+
+    // Build real UE 5.8 FPackageFileSummary (Legacy=-8, UE4=522, UE5=1018)
+    std::vector<u8> pkg_bytes;
+    pu32(pkg_bytes, kUePackageMagic);
+    pi32(pkg_bytes, -8);
+    pi32(pkg_bytes, 864);
+    pi32(pkg_bytes, 522);
+    pi32(pkg_bytes, 1018);
+    pi32(pkg_bytes, 0);
+    pkg_bytes.resize(pkg_bytes.size() + 20, 0);  // SavedHash slot at byte 24
+    const size_t total_hdr_pos = pkg_bytes.size();
+    pi32(pkg_bytes, 0);  // TotalHeaderSize
+    pu32(pkg_bytes, 0);  // CustomVersion count
+    pfstr(pkg_bytes, "/Game/Test");
+    pu32(pkg_bytes, 0);  // PackageFlags
+    pi32(pkg_bytes, static_cast<i32>(names.size()));
+    const size_t name_off_pos = pkg_bytes.size();
+    pi32(pkg_bytes, 0);
+    pi32(pkg_bytes, 0); pi32(pkg_bytes, 0);  // SoftObjectPaths
+    pfstr(pkg_bytes, "");                    // LocalizationId
+    pi32(pkg_bytes, 0); pi32(pkg_bytes, 0);  // GatherableTextData
+    pi32(pkg_bytes, 2);
+    const size_t export_off_pos = pkg_bytes.size();
+    pi32(pkg_bytes, 0);
+    pi32(pkg_bytes, 0);
+    const size_t import_off_pos = pkg_bytes.size();
+    pi32(pkg_bytes, 0);
+    pkg_bytes.resize(pkg_bytes.size() + 16, 0);  // VerseCells
+    pi32(pkg_bytes, 0);  // MetaDataOffset
+    pi32(pkg_bytes, 0);  // DependsOffset
+    pkg_bytes.resize(pkg_bytes.size() + 8, 0);   // SoftPackageRefs
+    pi32(pkg_bytes, 0);  // SearchableNamesOffset
+    pi32(pkg_bytes, 0);  // ThumbnailTableOffset
+    pkg_bytes.resize(pkg_bytes.size() + 8, 0);   // ImportTypeHierarchies
+    pkg_bytes.resize(pkg_bytes.size() + 16, 0);  // PackageOwner
+    pi32(pkg_bytes, 0);  // Generations
+    pkg_bytes.resize(pkg_bytes.size() + 10, 0);  // SavedBy (3*u16 + u32)
+    pfstr(pkg_bytes, "");
+    pkg_bytes.resize(pkg_bytes.size() + 10, 0);  // CompatibleWith
+    pfstr(pkg_bytes, "");
+    pu32(pkg_bytes, 0);  // CompressionFlags
+    pi32(pkg_bytes, 0);  // CompressedChunks
+    pu32(pkg_bytes, 0);  // PackageSource
+    pi32(pkg_bytes, 0);  // AdditionalPackagesToCook
+    pi32(pkg_bytes, 0);  // AssetRegistryDataOffset
+    const size_t bulk_off_pos = pkg_bytes.size();
+    pi64(pkg_bytes, 0);  // BulkDataStartOffset
+    pi32(pkg_bytes, 0);  // WorldTileInfoDataOffset
+    pi32(pkg_bytes, 0);  // ChunkIDs
+    pi32(pkg_bytes, 0); pi32(pkg_bytes, 0);  // PreloadDependencies
+    pi32(pkg_bytes, static_cast<i32>(names.size()));  // NamesReferencedFromExportDataCount
+    const size_t ptoc_off_pos = pkg_bytes.size();
+    pi64(pkg_bytes, 0);  // PayloadTocOffset
+    pi64(pkg_bytes, -1); // DataResourceOffset
+
+    // NameMap (with 4-byte hashes)
+    const i32 name_off = static_cast<i32>(pkg_bytes.size());
+    std::memcpy(pkg_bytes.data() + name_off_pos, &name_off, 4);
+    for (const auto& n : names) { pfstr(pkg_bytes, n); pu32(pkg_bytes, 0); }
+
+    // ImportMap (empty)
+    const i32 import_off = static_cast<i32>(pkg_bytes.size());
+    std::memcpy(pkg_bytes.data() + import_off_pos, &import_off, 4);
+
+    // ExportMap (2 exports, UE 5.8 layout)
+    const i32 export_off = static_cast<i32>(pkg_bytes.size());
+    std::memcpy(pkg_bytes.data() + export_off_pos, &export_off, 4);
+    auto push_export = [&](i32 name_idx, size_t& ss_pos, size_t& so_pos) {
+        pi32(pkg_bytes, 0); pi32(pkg_bytes, 0); pi32(pkg_bytes, 0); pi32(pkg_bytes, 0);
+        pfname(pkg_bytes, name_idx);
+        pu32(pkg_bytes, 0);
+        ss_pos = pkg_bytes.size(); pu64(pkg_bytes, 0);
+        so_pos = pkg_bytes.size(); pu64(pkg_bytes, 0);
+        pkg_bytes.resize(pkg_bytes.size() + 12, 0);  // Forced/NotForClient/NotForServer
+        pu32(pkg_bytes, 0);  // bIsInheritedInstance
+        pu32(pkg_bytes, 0);  // PackageFlags
+        pu32(pkg_bytes, 0);  // bNotAlwaysLoadedForEditorGame
+        pu32(pkg_bytes, 0);  // bIsAsset
+        pu32(pkg_bytes, 0);  // bGeneratePublicHash
+        pkg_bytes.resize(pkg_bytes.size() + 20, 0);  // PreloadDependencies
+        pu64(pkg_bytes, 0); pu64(pkg_bytes, 0);      // ScriptSerialization offsets
+    };
+    size_t e0_ss = 0, e0_so = 0, e1_ss = 0, e1_so = 0;
+    push_export(8, e0_ss, e0_so);
+    push_export(9, e1_ss, e1_so);
+
+    const i32 total_hdr = static_cast<i32>(pkg_bytes.size());
+    std::memcpy(pkg_bytes.data() + total_hdr_pos, &total_hdr, 4);
+
+    const u64 off0 = pkg_bytes.size();
+    pkg_bytes.insert(pkg_bytes.end(), exp0.begin(), exp0.end());
+    const u64 off1 = pkg_bytes.size();
+    pkg_bytes.insert(pkg_bytes.end(), exp1.begin(), exp1.end());
+    const std::int64_t exports_end = static_cast<std::int64_t>(pkg_bytes.size());
+    pkg_bytes.insert(pkg_bytes.end(), trailer.begin(), trailer.end());
+
+    const u64 sz0 = exp0.size(), sz1 = exp1.size();
+    std::memcpy(pkg_bytes.data() + e0_ss, &sz0, 8);
+    std::memcpy(pkg_bytes.data() + e0_so, &off0, 8);
+    std::memcpy(pkg_bytes.data() + e1_ss, &sz1, 8);
+    std::memcpy(pkg_bytes.data() + e1_so, &off1, 8);
+    std::memcpy(pkg_bytes.data() + bulk_off_pos, &exports_end, 8);
+    std::memcpy(pkg_bytes.data() + ptoc_off_pos, &exports_end, 8);
+
+    RealPackageLayout orig_layout;
+    std::string err;
+    check(inspect_real_package_layout(pkg_bytes, orig_layout, err), "inspect_real_package_layout: " + err);
+    check(orig_layout.has_saved_hash && orig_layout.saved_hash_pos == 24, "SavedHash slot at byte 24");
+    check(orig_layout.has_bulk_data_start && orig_layout.bulk_data_start_offset == exports_end, "BulkDataStartOffset parsed");
+    check(orig_layout.has_payload_toc && orig_layout.payload_toc_offset == exports_end, "PayloadTocOffset parsed");
+    check(orig_layout.has_data_resource && orig_layout.data_resource_offset == -1, "DataResourceOffset parsed");
+    check(update_package_saved_hash(pkg_bytes, orig_layout), "initial SavedHash computed");
+
+    PackageData parsed;
+    check(read_ue_uasset(pkg_bytes, parsed, err), "read synthetic UE 5.8 package: " + err);
+    const std::string initial_hash = parsed.summary.saved_hash_hex;
+
+    // 1) Nested Struct.Field in-place POD patch
+    std::vector<u8> patched_in_place = pkg_bytes;
+    i32 new_hp = 999;
+    std::vector<u8> hp_bytes(4);
+    std::memcpy(hp_bytes.data(), &new_hp, 4);
+    check(patch_tagged_property_in_place(
+              parsed,
+              std::span<u8>(patched_in_place.data() + off0, sz0),
+              "Stats.Health", hp_bytes, err),
+          "nested Struct.Field in-place patch: " + err);
+    check(update_package_saved_hash(patched_in_place, orig_layout), "update SavedHash after in-place patch");
+    PackageData after_in_place;
+    check(read_ue_uasset(patched_in_place, after_in_place, err), "re-read after in-place patch");
+    check(after_in_place.summary.saved_hash_hex != initial_hash, "SavedHash changed after in-place patch");
+    check(after_in_place.exports[1].raw_tail == exp1, "untouched export identical after in-place patch");
+
+    // 2) Variable-length StrProperty rewrite (UTF-16LE longer string) + real uasset export shift
+    std::vector<u8> new_exp0;
+    const std::vector<u8> longer_str = encode_fstring_bytes("Hello World!");
+    check(rewrite_tagged_property(parsed, exp0, "Title", longer_str, new_exp0, err),
+          "rewrite_tagged_property(StrProperty): " + err);
+    check(new_exp0.size() > exp0.size(), "new export grown after longer string");
+
+    ExportRewrite edit;
+    edit.export_index = 0;
+    edit.bytes = new_exp0;
+    std::vector<u8> rewritten;
+    check(rewrite_ue_uasset_exports(pkg_bytes, std::span<const ExportRewrite>(&edit, 1), rewritten, err),
+          "rewrite_ue_uasset_exports (grow): " + err);
+
+    PackageData after_grow;
+    RealPackageLayout grow_layout;
+    check(read_ue_uasset(rewritten, after_grow, err), "re-read after grow: " + err);
+    check(inspect_real_package_layout(rewritten, grow_layout, err), "inspect layout after grow");
+    const std::int64_t delta = static_cast<std::int64_t>(new_exp0.size()) - static_cast<std::int64_t>(exp0.size());
+    check(grow_layout.bulk_data_start_offset == exports_end + delta, "BulkDataStartOffset shifted");
+    check(grow_layout.payload_toc_offset == exports_end + delta, "PayloadTocOffset shifted");
+    check(after_grow.exports[1].serial_offset == off1 + static_cast<u64>(delta), "Export 1 offset shifted");
+    check(after_grow.exports[1].raw_tail == exp1, "Export 1 bytes preserved verbatim");
+    check(after_grow.summary.saved_hash_hex != initial_hash, "SavedHash updated after grow");
+    check(std::equal(trailer.begin(), trailer.end(),
+                     rewritten.end() - static_cast<std::ptrdiff_t>(trailer.size())),
+          "trailing bytes preserved verbatim");
+
+    TaggedPropertyBlock blk;
+    check(decode_tagged_properties(after_grow, after_grow.exports[0].raw_tail, blk, err),
+          "decode rewritten tagged properties: " + err);
+    check(blk.props.size() == 2 && blk.props[0].vsl_value == "\"Hello World!\"",
+          "rewritten StrProperty decoded cleanly");
+    check(blk.remaining_tail == exp0_tail, "remaining tail preserved byte-for-byte after property rewrite");
+
+    // 3) Re-verify SavedHash idempotence
+    std::vector<u8> rehash = rewritten;
+    check(update_package_saved_hash(rehash, grow_layout) && rehash == rewritten,
+          "SavedHash matches BLAKE3-160 over [0, PayloadTocOffset) idempotently");
+
+    // 4) Append unique names to real UE 5.8 NameMap (deduplicating existing entries)
+    const std::vector<std::string> to_add = {"Title", "NewField", "NewTag"};
+    std::vector<u8> with_names;
+    std::vector<i32> new_indices;
+    check(append_ue_uasset_names(rewritten, to_add, with_names, new_indices, err),
+          "append_ue_uasset_names: " + err);
+    check(new_indices.size() == 3 && new_indices[0] == 1 && new_indices[1] == 10 && new_indices[2] == 11,
+          "append_ue_uasset_names deduplicates existing name and returns new indices");
+    PackageData after_names;
+    RealPackageLayout names_layout;
+    check(read_ue_uasset(with_names, after_names, err), "re-read after NameMap append: " + err);
+    check(inspect_real_package_layout(with_names, names_layout, err), "inspect layout after NameMap append");
+    check(after_names.names.size() == 12 && after_names.names[10] == "NewField" && after_names.names[11] == "NewTag",
+          "appended names visible in NameMap");
+    check(after_names.exports[0].raw_tail == after_grow.exports[0].raw_tail &&
+          after_names.exports[1].raw_tail == exp1,
+          "both exports preserved verbatim after NameMap append");
+    const std::int64_t hdr_delta = static_cast<std::int64_t>(with_names.size()) - static_cast<std::int64_t>(rewritten.size());
+    check(names_layout.total_header_size == grow_layout.total_header_size + static_cast<u64>(hdr_delta),
+          "TotalHeaderSize shifted after NameMap append");
+    check(names_layout.bulk_data_start_offset == grow_layout.bulk_data_start_offset + hdr_delta &&
+          names_layout.payload_toc_offset == grow_layout.payload_toc_offset + hdr_delta,
+          "BulkDataStartOffset and PayloadTocOffset shifted after NameMap append");
+    check(after_names.exports[1].serial_offset == after_grow.exports[1].serial_offset + static_cast<u64>(hdr_delta),
+          "Export 1 serial_offset shifted after NameMap append");
+    std::vector<u8> rehash_names = with_names;
+    check(update_package_saved_hash(rehash_names, names_layout) && rehash_names == with_names,
+          "SavedHash valid after NameMap append");
+
+    // 5) Insert and update FVerySLObjectVersion CustomVersion metadata inside the .uasset
+    std::vector<u8> with_cv;
+    check(set_ue_uasset_custom_version(with_names, "VerySL",
+                                       kVerySLDirtyRescanAssetRegistry | kVerySLDirtyResavePackage,
+                                       with_cv, err),
+          "insert VerySL CustomVersion: " + err);
+    check(with_cv.size() == with_names.size() + 20, "optimized CustomVersion insertion adds 20 bytes");
+    PackageData after_cv;
+    RealPackageLayout cv_layout;
+    check(read_ue_uasset(with_cv, after_cv, err), "re-read after CustomVersion insert: " + err);
+    check(inspect_real_package_layout(with_cv, cv_layout, err), "inspect layout after CustomVersion insert");
+    check(after_cv.summary.find_custom_version("VerySL") ==
+              (kVerySLDirtyRescanAssetRegistry | kVerySLDirtyResavePackage),
+          "VerySL CustomVersion flags readable");
+    check(after_cv.names == after_names.names, "NameMap intact after CustomVersion insert");
+    check(after_cv.exports[0].raw_tail == after_names.exports[0].raw_tail &&
+          after_cv.exports[1].raw_tail == exp1,
+          "exports intact after CustomVersion insert");
+    check(cv_layout.total_header_size == names_layout.total_header_size + 20 &&
+          cv_layout.bulk_data_start_offset == names_layout.bulk_data_start_offset + 20 &&
+          cv_layout.payload_toc_offset == names_layout.payload_toc_offset + 20,
+          "header/bulk/payload offsets shifted by +20 after CustomVersion insert");
+    std::vector<u8> rehash_cv = with_cv;
+    check(update_package_saved_hash(rehash_cv, cv_layout) && rehash_cv == with_cv,
+          "SavedHash valid after CustomVersion insert");
+
+    std::vector<u8> cleared_cv;
+    check(set_ue_uasset_custom_version(with_cv, kVerySLCustomVersionGuidHex, kVerySLDirtyNone,
+                                       cleared_cv, err),
+          "update existing VerySL CustomVersion in-place: " + err);
+    check(cleared_cv.size() == with_cv.size(), "in-place CustomVersion update preserves file size");
+    PackageData after_clear;
+    check(read_ue_uasset(cleared_cv, after_clear, err) &&
+          after_clear.summary.find_custom_version("VerySL") == kVerySLDirtyNone,
+          "cleared VerySL CustomVersion reads back as Clean (0)");
+
+    // 6) FPackageTrailer v2 parsing and AccessMode==1 referenced offset relocation
+    std::vector<u8> with_trailer = cleared_cv;
+    const size_t trailer_start = with_trailer.size();
+    const u64 kHeaderTag = 0xD1C43B2E80A5F697ull;
+    const u64 kFooterTag = 0x29BFCA045138DE76ull;
+    const u32 tr_ver = 2u;
+    const u32 tr_num = 2u;
+    const u32 tr_hlen = 28u + tr_num * 49u;
+    const u64 tr_plen = 16u;
+    auto push_u64 = [](std::vector<u8>& b, u64 v) {
+        size_t o = b.size(); b.resize(o + 8); std::memcpy(b.data() + o, &v, 8);
+    };
+    auto push_u32 = [](std::vector<u8>& b, u32 v) {
+        size_t o = b.size(); b.resize(o + 4); std::memcpy(b.data() + o, &v, 4);
+    };
+    push_u64(with_trailer, kHeaderTag);
+    push_u32(with_trailer, tr_ver);
+    push_u32(with_trailer, tr_hlen);
+    push_u64(with_trailer, tr_plen);
+    push_u32(with_trailer, tr_num);
+    // Entry 0: local (access_mode = 0), offset = 0 (relative to PayloadSegmentOffset)
+    with_trailer.resize(with_trailer.size() + 20, 0xAA);
+    push_u64(with_trailer, 0u);
+    push_u64(with_trailer, 8u);
+    push_u64(with_trailer, 8u);
+    with_trailer.resize(with_trailer.size() + 4, 0);
+    with_trailer.push_back(0u);
+    // Entry 1: referenced (access_mode = 1), offset = trailer_start (file-absolute)
+    with_trailer.resize(with_trailer.size() + 20, 0xBB);
+    push_u64(with_trailer, static_cast<u64>(trailer_start));
+    push_u64(with_trailer, 8u);
+    push_u64(with_trailer, 8u);
+    with_trailer.resize(with_trailer.size() + 4, 0);
+    with_trailer.push_back(1u);
+    with_trailer.resize(with_trailer.size() + 16, 0x55);
+    const u64 tr_len = static_cast<u64>(with_trailer.size() + 20 - trailer_start);
+    push_u64(with_trailer, kFooterTag);
+    push_u64(with_trailer, tr_len);
+    push_u32(with_trailer, 0u);
+
+    PackageTrailerLayout tr_before;
+    check(inspect_package_trailer(with_trailer, tr_before, err), "inspect_package_trailer: " + err);
+    check(tr_before.version == 2 && tr_before.payloads.size() == 2 &&
+          tr_before.payloads[0].access_mode == 0 && tr_before.payloads[1].access_mode == 1,
+          "trailer v2 entries parsed accurately");
+
+    std::vector<u8> tr_after_names;
+    std::vector<i32> tr_idx;
+    const std::vector<std::string> extra = {"TrailerCheckName"};
+    check(append_ue_uasset_names(with_trailer, extra, tr_after_names, tr_idx, err),
+          "append_ue_uasset_names with FPackageTrailer: " + err);
+    const i64 tr_delta = static_cast<i64>(tr_after_names.size()) - static_cast<i64>(with_trailer.size());
+    PackageTrailerLayout tr_after;
+    check(inspect_package_trailer(tr_after_names, tr_after, err), "re-inspect trailer after NameMap append");
+    check(tr_after.payloads[0].offset_in_file == 0, "local trailer entry stays relative (0)");
+    check(tr_after.payloads[1].offset_in_file == static_cast<i64>(trailer_start) + tr_delta,
+          "referenced trailer entry shifted by exact delta");
+}
+
+static void test_l2b_full_type_encode_bootstrap_and_dirty_manifest() {
+    std::string err;
+
+    // 1) BootstrapRegistry-driven type nodes & add/replace/remove
+    BootstrapRegistry reg;
+    const std::string boot_text = R"(
+package /ue/bootstrap/test
+Snapshot : /ue/bootstrap/reflection/UEReflection {
+    Version = 3
+    Types = [
+        { Path = "/Script/Test.Item", Kind = "Class", Fields = [
+            { Name = "Tags", Kind = "ArrayProperty", Element = { Name = "Tags", Kind = "NameProperty" } }
+            { Name = "Flags", Kind = "SetProperty", Element = { Name = "Flags", Kind = "IntProperty" } }
+            { Name = "Counts", Kind = "MapProperty",
+              Key = { Name = "Counts", Kind = "StrProperty" },
+              Value = { Name = "Counts", Kind = "IntProperty" } }
+            { Name = "Mode", Kind = "EnumProperty", Target = "/Script/Test.EMode" }
+            { Name = "Owner", Kind = "ObjectProperty", Target = "/Script/CoreUObject.Object" }
+            { Name = "Meta", Kind = "StructProperty", Target = "/Script/Test.FMeta" }
+            { Name = "Score", Kind = "IntProperty" }
+        ] }
+    ]
+}
+)";
+    check(reg.load_text(boot_text, err), "load bootstrap registry: " + err);
+
+    PackageData pkg;
+    pkg.summary.ue4_version = 522;
+    pkg.summary.ue5_version = 1012;
+    pkg.names = {
+        "None", "Title", "StrProperty", "Tags", "ArrayProperty", "NameProperty",
+        "Flags", "SetProperty", "IntProperty", "Counts", "MapProperty",
+        "Mode", "EnumProperty", "EMode", "EMode::Fast",
+        "Owner", "ObjectProperty", "Meta", "StructProperty", "FMeta",
+        "Score", "Alpha", "Beta"
+    };
+    ImportEntry imp;
+    imp.object_name = "HeroActor";
+    pkg.imports.push_back(std::move(imp));
+
+    auto put_u32 = [](std::vector<u8>& b, u32 v) {
+        size_t o = b.size(); b.resize(o + 4); std::memcpy(b.data() + o, &v, 4);
+    };
+    auto put_i32 = [](std::vector<u8>& b, i32 v) {
+        size_t o = b.size(); b.resize(o + 4); std::memcpy(b.data() + o, &v, 4);
+    };
+    auto put_fname = [&](std::vector<u8>& b, u32 idx) { put_u32(b, idx); put_u32(b, 0); };
+
+    // Initial export: control_ext(0) + Title("Hi") + None + tail
+    std::vector<u8> exp;
+    exp.push_back(0u);
+    {
+        PropertyWriteSpec title_spec;
+        title_spec.name = "Title";
+        title_spec.type_nodes = {{"StrProperty", 0}};
+        title_spec.payload = encode_fstring_bytes("Hi");
+        std::vector<u8> enc;
+        check(encode_tagged_property(pkg, title_spec, enc, err), "encode initial Title: " + err);
+        exp.insert(exp.end(), enc.begin(), enc.end());
+    }
+    put_fname(exp, 0);
+    const std::vector<u8> tail = {0xDE, 0xAD, 0xBE, 0xEF};
+    exp.insert(exp.end(), tail.begin(), tail.end());
+
+    // Add ArrayProperty(NameProperty) via bootstrap
+    {
+        std::vector<u8> n0, n1, arr_payload;
+        check(encode_fname_bytes(pkg, "Alpha", n0, err) && encode_fname_bytes(pkg, "Beta", n1, err),
+              "encode FName elems: " + err);
+        check(encode_array_property_payload(pkg, {n0, n1}, arr_payload, err), "encode array: " + err);
+        PropertyWriteSpec spec;
+        spec.name = "Tags";
+        spec.payload = std::move(arr_payload);
+        std::vector<u8> next;
+        check(add_or_replace_tagged_property_with_bootstrap(
+                  pkg, reg, "/Script/Test.Item", exp, spec, next, err),
+              "add Tags via bootstrap: " + err);
+        exp.swap(next);
+    }
+    // Add SetProperty(IntProperty)
+    {
+        std::vector<u8> e0, e1, set_payload;
+        put_i32(e0, 7); put_i32(e1, 42);
+        check(encode_set_property_payload({e0, e1}, set_payload, err), "encode set: " + err);
+        PropertyWriteSpec spec;
+        spec.name = "Flags";
+        spec.payload = std::move(set_payload);
+        std::vector<u8> next;
+        check(add_or_replace_tagged_property_with_bootstrap(
+                  pkg, reg, "/Script/Test.Item", exp, spec, next, err),
+              "add Flags via bootstrap: " + err);
+        exp.swap(next);
+    }
+    // Add MapProperty(StrProperty, IntProperty)
+    {
+        std::vector<u8> v0, v1, map_payload;
+        put_i32(v0, 3); put_i32(v1, 9);
+        check(encode_map_property_payload({{encode_fstring_bytes("a"), v0}, {encode_fstring_bytes("b"), v1}},
+                                          map_payload, err),
+              "encode map: " + err);
+        PropertyWriteSpec spec;
+        spec.name = "Counts";
+        spec.payload = std::move(map_payload);
+        std::vector<u8> next;
+        check(add_or_replace_tagged_property_with_bootstrap(
+                  pkg, reg, "/Script/Test.Item", exp, spec, next, err),
+              "add Counts via bootstrap: " + err);
+        exp.swap(next);
+    }
+    // Add EnumProperty, ObjectProperty, StructProperty
+    {
+        std::vector<u8> enum_bytes;
+        check(encode_enum_property_bytes(pkg, "EMode::Fast", enum_bytes, err), "encode enum: " + err);
+        PropertyWriteSpec mode_spec;
+        mode_spec.name = "Mode";
+        mode_spec.payload = std::move(enum_bytes);
+        std::vector<u8> next;
+        check(add_or_replace_tagged_property_with_bootstrap(
+                  pkg, reg, "/Script/Test.Item", exp, mode_spec, next, err),
+              "add Mode via bootstrap: " + err);
+        exp.swap(next);
+
+        PropertyWriteSpec owner_spec;
+        owner_spec.name = "Owner";
+        owner_spec.payload = encode_object_property_bytes(-1);
+        check(add_or_replace_tagged_property_with_bootstrap(
+                  pkg, reg, "/Script/Test.Item", exp, owner_spec, next, err),
+              "add Owner via bootstrap: " + err);
+        exp.swap(next);
+
+        PropertyWriteSpec inner;
+        inner.name = "Score";
+        inner.type_nodes = {{"IntProperty", 0}};
+        put_i32(inner.payload, 123);
+        std::vector<u8> struct_payload;
+        check(encode_struct_property_payload(pkg, std::span<const PropertyWriteSpec>(&inner, 1),
+                                             struct_payload, err),
+              "encode struct payload: " + err);
+        PropertyWriteSpec meta_spec;
+        meta_spec.name = "Meta";
+        meta_spec.payload = std::move(struct_payload);
+        std::vector<std::string> req_names;
+        collect_required_names(meta_spec, req_names);
+        check(!req_names.empty() && req_names[0] == "None", "collect_required_names includes None");
+        check(add_or_replace_tagged_property_with_bootstrap(
+                  pkg, reg, "/Script/Test.Item", exp, meta_spec, next, err),
+              "add Meta via bootstrap: " + err);
+        exp.swap(next);
+    }
+
+    TaggedPropertyBlock blk;
+    check(decode_tagged_properties(pkg, exp, blk, err), "decode added properties: " + err);
+    check(blk.props.size() == 7, "all 7 properties present after add");
+    if (blk.props.size() == 7) {
+        check(blk.props[1].vsl_value == "[\"Alpha\", \"Beta\"]", "ArrayProperty(NameProperty) decoded");
+        check(blk.props[2].vsl_value == "[7, 42]", "SetProperty(IntProperty) decoded");
+        check(blk.props[3].vsl_value == "[{ key = \"a\", val = 3 }, { key = \"b\", val = 9 }]",
+              "MapProperty(StrProperty, IntProperty) decoded");
+        check(blk.props[4].vsl_value == "\"EMode::Fast\"", "EnumProperty decoded");
+        check(blk.props[5].vsl_value == "\"Import:-1:HeroActor\"", "ObjectProperty decoded");
+        check(blk.props[6].vsl_value == "{ Score = 123 }", "StructProperty decoded");
+        check(blk.remaining_tail == tail, "remaining tail preserved after adds");
+    }
+
+    // Remove one property and verify others + tail intact
+    std::vector<u8> removed;
+    check(remove_tagged_property(pkg, exp, "Flags", removed, err), "remove Flags: " + err);
+    TaggedPropertyBlock after_rm;
+    check(decode_tagged_properties(pkg, removed, after_rm, err), "decode after remove: " + err);
+    check(after_rm.props.size() == 6 && after_rm.props[2].name == "Counts", "Flags removed cleanly");
+    check(after_rm.remaining_tail == tail, "remaining tail preserved after remove");
+
+    // 2) Legacy UE5.3 tag roundtrip
+    PackageData leg = pkg;
+    leg.summary.ue5_version = 1009;
+    PropertyWriteSpec leg_spec;
+    leg_spec.name = "Score";
+    leg_spec.type_nodes = {{"IntProperty", 0}};
+    put_i32(leg_spec.payload, 77);
+    std::vector<u8> leg_exp;
+    std::vector<u8> leg_enc;
+    check(encode_tagged_property(leg, leg_spec, leg_enc, err), "encode legacy tag: " + err);
+    leg_exp.insert(leg_exp.end(), leg_enc.begin(), leg_enc.end());
+    put_fname(leg_exp, 0);
+    TaggedPropertyBlock leg_blk;
+    check(decode_tagged_properties(leg, leg_exp, leg_blk, err), "decode legacy tag: " + err);
+    check(leg_blk.props.size() == 1 && leg_blk.props[0].vsl_value == "77", "legacy tag value matches");
+
+    // 3) DirtyManifest upsert / deduplicate / JSON roundtrip
+    DirtyManifest dm;
+    upsert_dirty_entry(dm, {"/Game/Data/Item.uasset", DirtyAction::RescanAssetRegistry, "tag changed", "aa"});
+    upsert_dirty_entry(dm, {"/Game/Data/Item.uasset", DirtyAction::RescanAssetRegistry, "tag updated", "bb"});
+    upsert_dirty_entry(dm, {"/Game/BP/Hero.uasset", DirtyAction::RecompileBlueprint, "graph edit", "cc"});
+    check(dm.entries.size() == 2 && dm.entries[0].saved_hash_hex == "bb",
+          "dirty manifest deduplicates by (package, action)");
+    const std::string json_text = serialize_dirty_manifest(dm);
+    DirtyManifest parsed_dm;
+    check(parse_dirty_manifest(json_text, parsed_dm, err), "parse dirty manifest: " + err);
+    check(parsed_dm.entries.size() == 2 &&
+          parsed_dm.entries[0].action == DirtyAction::RescanAssetRegistry &&
+          parsed_dm.entries[1].action == DirtyAction::RecompileBlueprint &&
+          parsed_dm.entries[0].reason == "tag updated",
+          "dirty manifest roundtrip matches");
+}
+
+static void test_atomic_write_file_and_history_pool() {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path root = fs::temp_directory_path() / "vsl_atomic_write_test";
+    fs::remove_all(root, ec);
+    fs::create_directories(root, ec);
+
+    const fs::path target = root / "sample.uasset";
+    const fs::path history = root / "history";
+    std::string err;
+    AtomicWriteResult res;
+
+    auto read_all = [](const fs::path& p) -> std::string {
+        std::ifstream ifs(p, std::ios::binary);
+        return std::string((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+    };
+    auto as_span = [](std::string_view s) {
+        return std::span<const u8>(reinterpret_cast<const u8*>(s.data()), s.size());
+    };
+
+    check(atomic_write_file(target.string(), as_span("v1"), err, {}, &res), "atomic initial write: " + err);
+    check(!res.replaced_existing && res.backup_path.empty(), "initial write marks replaced_existing=false");
+    check(read_all(target) == "v1", "initial write content matches");
+
+    check(atomic_write_file(target.string(), as_span("v2"), err, {}, &res), "atomic overwrite delete: " + err);
+    check(res.replaced_existing && res.backup_path.empty(), "default overwrite deletes backup");
+    check(read_all(target) == "v2", "overwrite content matches");
+
+    size_t sidecar_count = 0;
+    for (const auto& entry : fs::directory_iterator(root)) {
+        if (entry.is_regular_file() && entry.path() != target) ++sidecar_count;
+    }
+    check(sidecar_count == 0, "no leftover tmp/bak files after default overwrite");
+
+    AtomicWriteOptions hist_opts;
+    hist_opts.history_dir = history.string();
+    check(atomic_write_file(target.string(), as_span("v3"), err, hist_opts, &res),
+          "atomic overwrite with history: " + err);
+    check(res.replaced_existing && !res.backup_path.empty(), "history overwrite returns archived backup path");
+    check(read_all(target) == "v3", "target updated to v3");
+    check(fs::exists(res.backup_path) && read_all(res.backup_path) == "v2",
+          "archived backup preserves previous v2 content");
+
+    // History pruning keeps only the newest N backups per asset
+    hist_opts.max_history_per_asset = 2;
+    check(atomic_write_file(target.string(), as_span("v4"), err, hist_opts, &res), "atomic v4: " + err);
+    check(atomic_write_file(target.string(), as_span("v5"), err, hist_opts, &res), "atomic v5: " + err);
+    std::vector<std::string> hist_contents;
+    for (const auto& entry : fs::directory_iterator(history)) {
+        if (entry.is_regular_file()) hist_contents.push_back(read_all(entry.path()));
+    }
+    std::sort(hist_contents.begin(), hist_contents.end());
+    check(hist_contents.size() == 2 && hist_contents[0] == "v3" && hist_contents[1] == "v4",
+          "history pruning retains newest 2 backups (v3, v4)");
+
+    // Multi-file atomic batch write (.uasset + .umap) with rollback on invalid target
+    const fs::path map_target = root / "Level.umap";
+    check(atomic_write_file(map_target.string(), as_span("map-v1"), err), "seed Level.umap: " + err);
+    const std::vector<AtomicBatchItem> ok_batch = {
+        {target.string(), as_span("v6")},
+        {map_target.string(), as_span("map-v2")},
+    };
+    std::vector<AtomicWriteResult> batch_res;
+    check(atomic_write_batch(ok_batch, err, hist_opts, &batch_res), "atomic batch ok: " + err);
+    check(batch_res.size() == 2 && read_all(target) == "v6" && read_all(map_target) == "map-v2",
+          "atomic batch updated both .uasset and .umap");
+
+    const std::vector<AtomicBatchItem> bad_batch = {
+        {target.string(), as_span("v7")},
+        {map_target.string(), as_span("map-v3")},
+        {"", as_span("bad")},
+    };
+    check(!atomic_write_batch(bad_batch, err, hist_opts), "atomic batch rejects empty target");
+    check(read_all(target) == "v6" && read_all(map_target) == "map-v2",
+          "rejected batch leaves .uasset and .umap untouched");
+
+    const fs::path dup_target = root / "sample.uasset";
+    const std::vector<AtomicBatchItem> dup_batch = {
+        {target.string(), as_span("v7")},
+        {dup_target.string(), as_span("v8")},
+    };
+    check(!atomic_write_batch(dup_batch, err, hist_opts), "atomic batch rejects duplicate target");
+
+    DirtyManifest dm;
+    upsert_dirty_entry(dm, {"/Game/Test.uasset", DirtyAction::ResavePackage, "atomic check", "00"});
+    const fs::path dm_path = root / "dirty.json";
+    check(save_dirty_manifest(dm_path.string(), dm, err), "atomic save_dirty_manifest: " + err);
+    DirtyManifest dm_loaded;
+    check(load_dirty_manifest(dm_path.string(), dm_loaded, err) && dm_loaded.entries.size() == 1,
+          "reload atomic dirty manifest: " + err);
+
+    fs::remove_all(root, ec);
+}
+
+static void test_payload_index_and_data_ref_extensions() {
+    namespace fs = std::filesystem;
+    std::string err;
+
+    // 1) Parse structured @ data-ref with params and digest
+    ParsedDataRef ref;
+    check(parse_data_ref("@#0(codec = oodle, raw = 262144, comp = 9372)#iohash:a9858ab41c59a319c3f1aabbccddeeff00112233", ref, err),
+          "parse_data_ref with params and digest: " + err);
+    check(ref.locator == "#0" && ref.params.size() == 3 &&
+          ref.params[0].first == "codec" && ref.params[0].second == "oodle" &&
+          ref.digest_algo == "iohash",
+          "parsed DataRef fields match");
+
+    ParsedDataRef custom_ref;
+    check(parse_data_ref("mem://blob1#custom:abcd", custom_ref, err), "parse custom scheme DataRef: " + err);
+    check(custom_ref.scheme == "mem" && custom_ref.digest_algo == "custom" && custom_ref.digest_hex == "abcd",
+          "custom scheme and digest parsed");
+
+    // 2) Custom resolver, digest verifier, and decompressor extension points
+    DataRefExtensionRegistry reg;
+    const std::string payload_str = "hello-ext";
+    reg.register_resolver("mem", [&](const ParsedDataRef&, const AssetPayloadIndex*,
+                                     std::vector<u8>& out, std::string&) {
+        out.assign(payload_str.begin(), payload_str.end());
+        return true;
+    });
+    reg.register_digest_verifier("custom", [](std::span<const u8> bytes, std::string_view expected, std::string& e) {
+        if (bytes.size() == 9 && expected == "abcd") return true;
+        e = "bad custom digest";
+        return false;
+    });
+    std::vector<u8> resolved_bytes;
+    check(reg.resolve(custom_ref, nullptr, resolved_bytes, err) &&
+          std::string(resolved_bytes.begin(), resolved_bytes.end()) == payload_str,
+          "custom DataRefResolver + DigestVerifier succeeded: " + err);
+
+    // 3) Built-in BLAKE3 / IOHash verification
+    check(reg.verify_digest(resolved_bytes, "blake3",
+                            "a5b5a7f6c9a5e9d9c0f0e1d2c3b4a5968778695a4b3c2d1e0f0e1d2c3b4a5968", err) == false,
+          "mismatched blake3 digest rejected");
+
+    // 4) PayloadIndexCache O(1) lookup on a synthetic uncompressed FPackageTrailer asset
+    const fs::path tmp = fs::temp_directory_path() / "vsl_payload_index_test.uasset";
+    std::vector<u8> raw_data = {'v', 's', 'l', '-', 'p', 'a', 'y', 'l', 'o', 'a', 'd'};
+    std::vector<u8> fcb(64, 0);
+    fcb[0] = 0xB7; fcb[1] = 0x75; fcb[2] = 0x63; fcb[3] = 0x62;
+    fcb[8] = 0; // Method = None
+    fcb[15] = 1; // BlockCount = 1 (BE)
+    const u64 rsz = raw_data.size();
+    for (int i = 0; i < 8; ++i) fcb[16 + i] = static_cast<u8>((rsz >> (56 - i * 8)) & 0xFFu);
+    fcb.insert(fcb.end(), raw_data.begin(), raw_data.end());
+
+    std::vector<u8> file(128, 0);
+    const size_t tstart = file.size();
+    auto push_u64 = [&](u64 v) { size_t o = file.size(); file.resize(o + 8); std::memcpy(file.data() + o, &v, 8); };
+    auto push_u32 = [&](u32 v) { size_t o = file.size(); file.resize(o + 4); std::memcpy(file.data() + o, &v, 4); };
+    push_u64(0xD1C43B2E80A5F697ull);
+    push_u32(2u);
+    push_u32(28u + 49u);
+    push_u64(fcb.size());
+    push_u32(1u);
+    file.resize(file.size() + 20, 0x11);
+    push_u64(0u);
+    push_u64(fcb.size());
+    push_u64(rsz);
+    file.resize(file.size() + 4, 0);
+    file.push_back(0u); // local
+    file.insert(file.end(), fcb.begin(), fcb.end());
+    const u64 tlen = static_cast<u64>(file.size() + 20 - tstart);
+    push_u64(0x29BFCA045138DE76ull);
+    push_u64(tlen);
+    push_u32(0u);
+    {
+        std::ofstream ofs(tmp, std::ios::binary | std::ios::trunc);
+        ofs.write(reinterpret_cast<const char*>(file.data()), static_cast<std::streamsize>(file.size()));
+    }
+
+    PayloadIndexCache cache;
+    const AssetPayloadIndex* idx_ptr = nullptr;
+    check(cache.get_or_build(tmp.string(), idx_ptr, err) && idx_ptr && idx_ptr->trailer.payloads.size() == 1,
+          "PayloadIndexCache builds index: " + err);
+    ResolvedPayload rp;
+    check(resolve_payload(*idx_ptr, "#0", rp, err), "resolve_payload(#0): " + err);
+    check(read_payload_header(tmp.string(), rp, err) && rp.compression == 0,
+          "read_payload_header parses Method=None: " + err);
+    std::vector<u8> extracted;
+    check(read_payload_bytes(tmp.string(), rp, false, extracted, err, &reg) && extracted == raw_data,
+          "read_payload_bytes extracts uncompressed FCompressedBuffer verbatim: " + err);
+
+    // 5) OpenUSD-style [entry] package sub-path resolution + OCI raw/size pre-check
+    ParsedDataRef sub_ref;
+    check(parse_data_ref(tmp.string() + "[#0](raw = 11)", sub_ref, err) &&
+          sub_ref.locator == tmp.string() && sub_ref.sub_entry == "#0",
+          "parse_data_ref extracts [entry] sub-path: " + err);
+    std::vector<u8> sub_bytes;
+    check(reg.resolve(sub_ref, nullptr, sub_bytes, err) && sub_bytes == raw_data,
+          "resolve package[sub_entry] with matching raw size succeeds: " + err);
+
+    ParsedDataRef bad_size_ref;
+    check(parse_data_ref(tmp.string() + "[#0](raw = 999)", bad_size_ref, err), "parse bad raw size ref");
+    check(!reg.resolve(bad_size_ref, nullptr, sub_bytes, err) && err.find("size mismatch") != std::string::npos,
+          "mismatched raw size rejected before digest hashing");
+
+    // 6) is_external_data_ref classification + replace_trailer_payload roundtrip
+    ParsedDataRef internal_idx, internal_id, external_rel;
+    check(parse_data_ref("@#0", internal_idx, err) && !is_external_data_ref(internal_idx),
+          "#0 classified as internal");
+    check(parse_data_ref("@a9858ab41c59a319", internal_id, err) && !is_external_data_ref(internal_id),
+          "hex id classified as internal");
+    check(parse_data_ref("@./src/new_icon.png", external_rel, err) && is_external_data_ref(external_rel),
+          "./src/new_icon.png classified as external");
+
+    const std::vector<u8> replacement = {'n', 'e', 'w', '-', 'e', 'x', 't', '-', 'b', 'y', 't', 'e', 's', '!'};
+    std::vector<u8> replaced_file;
+    std::string new_id;
+    check(replace_trailer_payload(file, "#0", replacement, replaced_file, new_id, err),
+          "replace_trailer_payload(#0): " + err);
+    check(new_id.size() == 40, "replace_trailer_payload returns new 40-hex BLAKE3-160 ID");
+    const fs::path tmp2 = fs::temp_directory_path() / "vsl_payload_replaced_test.uasset";
+    {
+        std::ofstream ofs(tmp2, std::ios::binary | std::ios::trunc);
+        ofs.write(reinterpret_cast<const char*>(replaced_file.data()),
+                  static_cast<std::streamsize>(replaced_file.size()));
+    }
+    const AssetPayloadIndex* idx2 = nullptr;
+    check(cache.get_or_build(tmp2.string(), idx2, err) && idx2 && idx2->trailer.payloads.size() == 1,
+          "reload replaced trailer asset: " + err);
+    ResolvedPayload rp2;
+    check(resolve_payload(*idx2, new_id.substr(0, 16), rp2, err), "resolve by new short 16-hex ID: " + err);
+    std::vector<u8> rep_out;
+    check(read_payload_bytes(tmp2.string(), rp2, false, rep_out, err, &reg) && rep_out == replacement,
+          "read back replaced payload bytes verbatim: " + err);
+    check(reg.verify_digest(rep_out, "iohash", new_id, err), "replaced payload passes iohash verify: " + err);
+
+    std::error_code ec;
+    fs::remove(tmp, ec);
+    fs::remove(tmp2, ec);
+}
+
 int main() {
     test_codec_layers();
     test_read_extensions();
@@ -1305,6 +2097,10 @@ int main() {
     test_custom_version_gated_vsl_codec();
     test_additional_vsl_codecs_and_in_place_patching();
     test_export_hygiene_gate();
+    test_real_uasset_incremental_rewrite_and_saved_hash();
+    test_l2b_full_type_encode_bootstrap_and_dirty_manifest();
+    test_atomic_write_file_and_history_pool();
+    test_payload_index_and_data_ref_extensions();
 
     std::cout << "UE Asset Extension Track A tests: " << g_pass << " passed, " << g_fail << " failed\n";
     return g_fail == 0 ? 0 : 1;

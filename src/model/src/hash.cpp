@@ -92,6 +92,19 @@ u64 hash_value_memo(const Model& m, u32 vid, std::vector<u64>& eh, std::vector<u
             h.put_str(m.str(static_cast<u32>(v.payload)));
             return h.finish();
         }
+        case ValueKind::DataRef: {
+            Hasher h(tag4("VAL1"));
+            h.put_u8(bytes[0]);
+            const u32 dr_id = static_cast<u32>(v.payload);
+            if (dr_id != kNullId && dr_id < m.data_refs.size()) {
+                const auto& d = m.data_refs[dr_id];
+                h.put_str(m.str(d.locator));
+                h.put_str(m.str(d.digest_algo));
+                h.put_str(m.str(d.digest_hex));
+                if (d.params) h.put_u64(hash_container_memo(m, d.params, eh, ch));
+            }
+            return h.finish();
+        }
         case ValueKind::Ref:
         case ValueKind::Eval:
             bits = hash_ref(m, static_cast<u32>(v.payload));

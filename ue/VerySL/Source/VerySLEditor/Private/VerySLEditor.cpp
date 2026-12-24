@@ -1,4 +1,5 @@
 #include "VerySLBootstrapCommandlet.h"
+#include "VerySLDirtySyncCommandlet.h"
 
 #include "CoreGlobals.h"
 #include "HAL/FileManager.h"
@@ -84,6 +85,50 @@ void RunIncrementalBootstrapExport()
     }
 }
 
+bool IsAutoDirtySyncOnStartEnabled()
+{
+    const FString Env = FPlatformMisc::GetEnvironmentVariable(TEXT("VSL_AUTO_PROCESS_DIRTY_MANIFEST"));
+    if (Env.Equals(TEXT("1")) || Env.Equals(TEXT("true"), ESearchCase::IgnoreCase))
+    {
+        return true;
+    }
+    bool bEnabled = false;
+    if (GConfig && GConfig->GetBool(TEXT("VerySL"), TEXT("bAutoProcessDirtyManifest"), bEnabled, GEditorIni))
+    {
+        return bEnabled;
+    }
+    return false;
+}
+
+void RunDirtyManifestSync()
+{
+    if (IsRunningCommandlet() || !IsAutoDirtySyncOnStartEnabled())
+    {
+        return;
+    }
+    FString ManifestPath = FPlatformMisc::GetEnvironmentVariable(TEXT("VSL_DIRTY_MANIFEST"));
+    if (ManifestPath.IsEmpty())
+    {
+        ManifestPath = FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("VerySL"), TEXT("dirty_manifest.json"));
+    }
+    if (!FPaths::FileExists(ManifestPath))
+    {
+        return;
+    }
+    UVerySLDirtySyncCommandlet* Cmd = NewObject<UVerySLDirtySyncCommandlet>();
+    if (!Cmd)
+    {
+        return;
+    }
+    Cmd->Main(FString::Printf(TEXT("-Manifest=\"%s\""), *ManifestPath));
+}
+
+void OnVerySLPostEngineInit()
+{
+    RunIncrementalBootstrapExport();
+    RunDirtyManifestSync();
+}
+
 }  // namespace
 
 class FVerySLEditorModule final : public IModuleInterface
@@ -94,9 +139,9 @@ public:
         if (!IsRunningCommandlet())
         {
 #if UE_VERSION_NEWER_THAN_OR_EQUAL(5, 8, 0)
-            PostEngineInitHandle = FCoreDelegates::GetOnPostEngineInit().AddStatic(&RunIncrementalBootstrapExport);
+            PostEngineInitHandle = FCoreDelegates::GetOnPostEngineInit().AddStatic(&OnVerySLPostEngineInit);
 #else
-            PostEngineInitHandle = FCoreDelegates::OnPostEngineInit.AddStatic(&RunIncrementalBootstrapExport);
+            PostEngineInitHandle = FCoreDelegates::OnPostEngineInit.AddStatic(&OnVerySLPostEngineInit);
 #endif
         }
     }

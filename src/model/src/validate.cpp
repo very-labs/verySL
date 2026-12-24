@@ -167,6 +167,8 @@ struct Checker {
             const u32 id = static_cast<u32>(v.payload);
             if (v.kind == ValueKind::String && id >= m.strings.size())
                 return fail("value.string", idx);
+            if (v.kind == ValueKind::DataRef && id >= m.data_refs.size())
+                return fail("value.data_ref", idx);
             if (v.kind == ValueKind::Container && id >= m.containers.size())
                 return fail("value.container", idx);
             if ((v.kind == ValueKind::Ref || v.kind == ValueKind::Eval) && id >= m.refs.size())

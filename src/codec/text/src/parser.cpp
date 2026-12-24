@@ -452,6 +452,9 @@ private:
         }
 
         if (allow_frame && try_frame(prefix)) return kNullId;
+        if (!value_context && at(TokKind::At)) {
+            throw make_error("E0132", "`@` is only valid as a value-position data reference; use `#[...]` for metadata", cur());
+        }
         u32 eid = m_.reserve_entry();
         u32 head = kNullId;
         std::vector<u32> typeargs;
@@ -691,7 +694,7 @@ private:
         const auto& t = cur();
         if (t.kind == TokKind::Int || t.kind == TokKind::Float || t.kind == TokKind::String ||
             t.kind == TokKind::LBrace || t.kind == TokKind::LBracket ||
-            t.kind == TokKind::DollarLBrace) {
+            t.kind == TokKind::DollarLBrace || t.kind == TokKind::At) {
             return true;
         }
         if (t.kind == TokKind::Ident) return true;
@@ -1096,6 +1099,80 @@ private:
             ValueRec vr;
             vr.kind = ValueKind::Eval;
             vr.payload = rid;
+            return m_.add_value(vr);
+        }
+        if (t.kind == TokKind::At) {
+            const auto span_begin = mark();
+            const auto raw = lex_.raw_text(t);
+            std::string_view body = raw.starts_with('@') ? raw.substr(1) : raw;
+            advance();
+            DataRefRec dr;
+            if (!body.empty()) {
+                size_t dpos = body.size() > 1 ? body.find('#', body.front() == '#' ? 1 : 0)
+                                              : std::string_view::npos;
+                std::string_view loc = (dpos == std::string_view::npos) ? body : body.substr(0, dpos);
+                dr.locator = m_.intern_string(loc);
+                if (dpos != std::string_view::npos && dpos + 1 < body.size()) {
+                    std::string_view dig = body.substr(dpos + 1);
+                    const size_t colon = dig.find(':');
+                    if (colon != std::string_view::npos) {
+                        dr.digest_algo = m_.intern_string(dig.substr(0, colon));
+                        dr.digest_hex = m_.intern_string(dig.substr(colon + 1));
+                    } else {
+                        dr.digest_hex = m_.intern_string(dig);
+                    }
+                }
+            } else if (cur().kind == TokKind::String) {
+                dr.locator = m_.intern_string(lex_.str_value(cur()));
+                advance();
+            } else {
+                throw make_error("E0132", "expected raw data reference after `@`", t);
+            }
+            if (cur().kind == TokKind::LBracket) {
+                advance();
+                std::string sub;
+                while (cur().kind != TokKind::RBracket && cur().kind != TokKind::Eof) {
+                    sub += lex_.raw_text(cur());
+                    advance();
+                }
+                if (cur().kind != TokKind::RBracket || sub.empty()) {
+                    throw make_error("E0132", "expected non-empty sub-entry inside `[...]` in data reference", cur());
+                }
+                advance();
+                std::string full_loc = std::string(m_.str(dr.locator)) + "[" + sub + "]";
+                dr.locator = m_.intern_string(full_loc);
+            }
+            if (cur().kind == TokKind::LParen) {
+                dr.params = parse_container(ContainerKind::Paren, ContainerRole::Params, false);
+            }
+            if (dr.digest_hex == 0 && cur().kind == TokKind::Hash) {
+                advance();
+                std::string dig;
+                while (cur().kind == TokKind::Ident || cur().kind == TokKind::Int ||
+                       cur().kind == TokKind::Colon) {
+                    if (!dig.empty() && cur().kind != TokKind::Colon &&
+                        dig.back() != ':') {
+                        break;
+                    }
+                    dig += lex_.raw_text(cur());
+                    advance();
+                }
+                if (dig.empty()) {
+                    throw make_error("E0132", "expected digest after `#` in data reference", cur());
+                }
+                const size_t colon = dig.find(':');
+                if (colon != std::string::npos) {
+                    dr.digest_algo = m_.intern_string(std::string_view(dig).substr(0, colon));
+                    dr.digest_hex = m_.intern_string(std::string_view(dig).substr(colon + 1));
+                } else {
+                    dr.digest_hex = m_.intern_string(dig);
+                }
+            }
+            dr.span = span_from(span_begin);
+            ValueRec vr;
+            vr.kind = ValueKind::DataRef;
+            vr.payload = m_.add_data_ref(dr);
+            vr.span = dr.span;
             return m_.add_value(vr);
         }
         if (t.kind == TokKind::LBrace) {

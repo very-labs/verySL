@@ -7,13 +7,20 @@
 #include "vsl/text/parser.hpp"
 #include "vsl/text/printer.hpp"
 
+#include <blake3.h>
+
+#include <algorithm>
+#include <array>
 #include <bit>
 #include <cctype>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
+#include <numeric>
 #include <sstream>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 namespace vsl::ext::ue_asset {
@@ -22,6 +29,9 @@ static_assert(std::endian::native == std::endian::little, "UE package codec requ
 namespace {
 
 // UE4 / UE5 version gates matching UE ObjectVersion.h enumerator ordinals.
+constexpr i32 kUE4WorldLevelInfo = 224;
+constexpr i32 kUE4AddedChunkId = 278;
+constexpr i32 kUE4ChangedChunkIdToArray = 326;
 constexpr i32 kUE4EngineVersionObject = 336;
 constexpr i32 kUE4LoadForEditorGame = 365;
 constexpr i32 kUE4AddStringAssetReferencesMap = 384;
@@ -37,11 +47,14 @@ constexpr i32 kUE4LocalizationId = 516;
 constexpr i32 kUE4AddedPackageOwner = 518;
 constexpr i32 kUE4NonOuterPackageImport = 520;
 
+constexpr i32 kUE5NamesReferencedFromExportData = 1001;
+constexpr i32 kUE5PayloadToc = 1002;
 constexpr i32 kUE5OptionalResources = 1003;
 constexpr i32 kUE5RemoveExportPackageGuid = 1005;
 constexpr i32 kUE5TrackIsInherited = 1006;
 constexpr i32 kUE5SoftObjectPathRemoveAssetPathFNames = 1007;
 constexpr i32 kUE5AddSoftObjectPathList = 1008;
+constexpr i32 kUE5DataResources = 1009;
 constexpr i32 kUE5ScriptSerializationOffset = 1010;
 constexpr i32 kUE5MetaDataSerializationOffset = 1014;
 constexpr i32 kUE5VerseCells = 1015;
@@ -395,9 +408,19 @@ std::vector<u8> write_package(const PackageData& pkg) {
     return out;
 }
 
-bool read_ue_uasset(std::span<const u8> bytes, PackageData& out, std::string& err_out,
-                    const PackageReadOptions& opts) {
+static bool get_i64_le(std::span<const u8> b, size_t& p, std::int64_t& v) {
+    u64 u = 0;
+    if (p + 8 > b.size()) return false;
+    std::memcpy(&u, b.data() + p, 8);
+    std::memcpy(&v, &u, 8);
+    p += 8;
+    return true;
+}
+
+static bool read_ue_uasset_inner(std::span<const u8> bytes, PackageData& out, std::string& err_out,
+                                 const PackageReadOptions& opts, RealPackageLayout* layout) {
     out = {};
+    if (layout) *layout = {};
     size_t p = 0;
     u32 tag = 0;
     if (!get_u32(bytes, p, tag) || tag != kUePackageMagic) {
@@ -439,12 +462,21 @@ bool read_ue_uasset(std::span<const u8> bytes, PackageData& out, std::string& er
     i32 total_header_size = 0;
     if (ue5_ver >= kUE5PackageSavedHash) {
         if (p + 20 > bytes.size()) { err_out = "truncated SavedHash"; return false; }
+        if (layout) {
+            layout->has_saved_hash = true;
+            layout->saved_hash_pos = p;
+        }
         out.summary.saved_hash_hex = bytes_to_hex(bytes.subspan(p, 20));
         p += 20;
+        if (layout) {
+            layout->has_total_header_size = true;
+            layout->total_header_size_pos = p;
+        }
         if (!get_i32(bytes, p, total_header_size)) { err_out = "truncated TotalHeaderSize"; return false; }
     }
 
     if (legacy_ver <= -2) {
+        const size_t cv_cnt_pos = p;
         u32 cv_cnt = 0;
         if (!get_u32(bytes, p, cv_cnt)) { err_out = "truncated CustomVersion count"; return false; }
         const size_t min_stride = (legacy_ver == -2) ? 8 : 20;
@@ -455,6 +487,12 @@ bool read_ue_uasset(std::span<const u8> bytes, PackageData& out, std::string& er
         out.summary.custom_versions.reserve(cv_cnt);
         const bool is_enum_fmt = (legacy_ver == -2);
         const bool has_friendly_name = (legacy_ver < -2 && legacy_ver >= -5);
+        if (layout) {
+            layout->custom_version_count_pos = cv_cnt_pos;
+            layout->custom_version_count = cv_cnt;
+            layout->has_custom_versions_optimized = (!is_enum_fmt && !has_friendly_name);
+            layout->custom_versions.reserve(cv_cnt);
+        }
         for (u32 i = 0; i < cv_cnt; ++i) {
             CustomVersionEntry cv;
             if (is_enum_fmt) {
@@ -469,9 +507,13 @@ bool read_ue_uasset(std::span<const u8> bytes, PackageData& out, std::string& er
                 if (p + 16 > bytes.size()) { err_out = "truncated CustomVersion GUID"; return false; }
                 cv.key = format_ue_guid_from_disk(bytes.subspan(p, 16));
                 p += 16;
+                const size_t ver_pos = p;
                 if (!get_i32(bytes, p, cv.version)) {
                     err_out = "truncated CustomVersion version";
                     return false;
+                }
+                if (layout) {
+                    layout->custom_versions.push_back({cv.key, ver_pos, cv.version});
                 }
                 if (has_friendly_name) {
                     if (!get_fstring(bytes, p, cv.friendly_name)) {
@@ -490,12 +532,20 @@ bool read_ue_uasset(std::span<const u8> bytes, PackageData& out, std::string& er
             }
             out.summary.custom_versions.push_back(std::move(cv));
         }
+        if (layout) {
+            layout->custom_version_end = p;
+        }
     }
 
     if (ue5_ver < kUE5PackageSavedHash) {
+        if (layout) {
+            layout->has_total_header_size = true;
+            layout->total_header_size_pos = p;
+        }
         if (!get_i32(bytes, p, total_header_size)) { err_out = "truncated TotalHeaderSize"; return false; }
     }
     out.summary.total_header_size = total_header_size;
+    if (layout && total_header_size > 0) layout->total_header_size = static_cast<u64>(total_header_size);
 
     if (!get_fstring(bytes, p, out.summary.folder_name)) {
         err_out = "truncated PackageName";
@@ -507,17 +557,40 @@ bool read_ue_uasset(std::span<const u8> bytes, PackageData& out, std::string& er
     }
     const bool filter_editor_only = (out.summary.package_flags & 0x80000000u) != 0;
 
+    auto record_off = [&](size_t pos, i32 val) {
+        if (layout) layout->header_offsets.push_back(OffsetSlot{pos, val});
+    };
+
     i32 name_cnt = 0, name_off = 0;
-    if (!get_i32(bytes, p, name_cnt) || !get_i32(bytes, p, name_off)) {
+    const size_t name_cnt_pos = p;
+    if (!get_i32(bytes, p, name_cnt)) {
         err_out = "truncated NameCount/Offset";
         return false;
     }
+    const size_t name_off_pos = p;
+    if (!get_i32(bytes, p, name_off)) {
+        err_out = "truncated NameCount/Offset";
+        return false;
+    }
+    if (layout) {
+        layout->name_count_pos = name_cnt_pos;
+        layout->name_count = name_cnt;
+        layout->name_offset_pos = name_off_pos;
+        layout->name_offset = name_off;
+        layout->has_name_hashes = (ue4_ver >= kUE4NameHashesSerialized);
+    }
     i32 sop_cnt = 0, sop_off = 0;
     if (ue5_ver >= kUE5AddSoftObjectPathList) {
-        if (!get_i32(bytes, p, sop_cnt) || !get_i32(bytes, p, sop_off)) {
+        if (!get_i32(bytes, p, sop_cnt)) {
             err_out = "truncated SoftObjectPaths";
             return false;
         }
+        const size_t sop_off_pos = p;
+        if (!get_i32(bytes, p, sop_off)) {
+            err_out = "truncated SoftObjectPaths";
+            return false;
+        }
+        record_off(sop_off_pos, sop_off);
     }
     if (!filter_editor_only && ue4_ver >= kUE4LocalizationId) {
         std::string loc_id;
@@ -525,18 +598,27 @@ bool read_ue_uasset(std::span<const u8> bytes, PackageData& out, std::string& er
     }
     if (ue4_ver >= kUE4SerializeTextInPackages) {
         i32 g_cnt = 0, g_off = 0;
-        if (!get_i32(bytes, p, g_cnt) || !get_i32(bytes, p, g_off)) {
+        if (!get_i32(bytes, p, g_cnt)) {
             err_out = "truncated GatherableTextData";
             return false;
         }
+        const size_t g_off_pos = p;
+        if (!get_i32(bytes, p, g_off)) {
+            err_out = "truncated GatherableTextData";
+            return false;
+        }
+        record_off(g_off_pos, g_off);
     }
     i32 export_cnt = 0, export_off = 0;
     i32 import_cnt = 0, import_off = 0;
-    if (!get_i32(bytes, p, export_cnt) || !get_i32(bytes, p, export_off) ||
-        !get_i32(bytes, p, import_cnt) || !get_i32(bytes, p, import_off)) {
-        err_out = "truncated Export/Import directory";
-        return false;
-    }
+    if (!get_i32(bytes, p, export_cnt)) { err_out = "truncated Export/Import directory"; return false; }
+    const size_t export_off_pos = p;
+    if (!get_i32(bytes, p, export_off)) { err_out = "truncated Export/Import directory"; return false; }
+    if (!get_i32(bytes, p, import_cnt)) { err_out = "truncated Export/Import directory"; return false; }
+    const size_t import_off_pos = p;
+    if (!get_i32(bytes, p, import_off)) { err_out = "truncated Export/Import directory"; return false; }
+    record_off(export_off_pos, export_off);
+    record_off(import_off_pos, import_off);
 
     // Best-effort post-import summary metadata (MetaDataOffset, DependsOffset, AssetRegistryDataOffset)
     {
@@ -559,13 +641,31 @@ bool read_ue_uasset(std::span<const u8> bytes, PackageData& out, std::string& er
         };
         bool ok = true;
         i32 meta_off = 0, dep_off = 0, ar_off = 0;
+        auto read_off_slot = [&](i32& dst) -> bool {
+            const size_t pos = mp;
+            if (!get_i32(bytes, mp, dst)) return false;
+            record_off(pos, dst);
+            return true;
+        };
         if (ok && ue5_ver >= kUE5VerseCells) ok = skip_n(16);
-        if (ok && ue5_ver >= kUE5MetaDataSerializationOffset) ok = get_i32(bytes, mp, meta_off);
-        if (ok) ok = get_i32(bytes, mp, dep_off);
-        if (ok && ue4_ver >= kUE4AddStringAssetReferencesMap) ok = skip_n(8);
-        if (ok && ue4_ver >= kUE4AddedSearchableNames) ok = skip_n(4);
-        if (ok) ok = skip_n(4);  // ThumbnailTableOffset
-        if (ok && ue5_ver >= kUE5ImportTypeHierarchies) ok = skip_n(8);
+        if (ok && ue5_ver >= kUE5MetaDataSerializationOffset) ok = read_off_slot(meta_off);
+        if (ok) ok = read_off_slot(dep_off);
+        if (ok && ue4_ver >= kUE4AddStringAssetReferencesMap) {
+            i32 tmp = 0;
+            ok = get_i32(bytes, mp, tmp) && read_off_slot(tmp);
+        }
+        if (ok && ue4_ver >= kUE4AddedSearchableNames) {
+            i32 tmp = 0;
+            ok = read_off_slot(tmp);
+        }
+        {
+            i32 tmp = 0;
+            if (ok) ok = read_off_slot(tmp);  // ThumbnailTableOffset
+        }
+        if (ok && ue5_ver >= kUE5ImportTypeHierarchies) {
+            i32 tmp = 0;
+            ok = get_i32(bytes, mp, tmp) && read_off_slot(tmp);
+        }
         if (ok && ue5_ver < kUE5PackageSavedHash) ok = skip_n(16);  // Legacy PackageGuid
         if (ok && !filter_editor_only && ue4_ver >= kUE4AddedPackageOwner) ok = skip_n(16);
         if (ok && !filter_editor_only && ue4_ver >= kUE4AddedPackageOwner && ue4_ver < kUE4NonOuterPackageImport) {
@@ -599,12 +699,76 @@ bool read_ue_uasset(std::span<const u8> bytes, PackageData& out, std::string& er
             ok = get_fstring(bytes, mp, tmp);
         }
         if (ok && legacy_ver > -7) ok = skip_n(4);  // NumTextureAllocations
+        const size_t ar_pos = mp;
         if (ok) ok = get_i32(bytes, mp, ar_off);
         if (ok) {
+            record_off(ar_pos, ar_off);
             out.summary.metadata_offset = meta_off;
             out.summary.depends_offset = dep_off;
             if (ar_off >= 0 && static_cast<size_t>(ar_off) < bytes.size()) {
                 out.summary.asset_registry_offset = ar_off;
+                if (layout && ar_off > 0 && static_cast<size_t>(ar_off) + 8 <= bytes.size()) {
+                    layout->has_asset_registry_offset = true;
+                    layout->asset_registry_offset_pos = ar_pos;
+                    layout->asset_registry_offset = ar_off;
+                }
+            }
+            if (layout) {
+                std::int64_t bulk_off = -1;
+                const size_t bulk_pos = mp;
+                if (get_i64_le(bytes, mp, bulk_off)) {
+                    layout->has_bulk_data_start = true;
+                    layout->bulk_data_start_pos = bulk_pos;
+                    layout->bulk_data_start_offset = bulk_off;
+                    bool tok = true;
+                    if (tok && ue4_ver >= kUE4WorldLevelInfo) {
+                        i32 wt_off = 0;
+                        tok = read_off_slot(wt_off);
+                    }
+                    if (tok && ue4_ver >= kUE4ChangedChunkIdToArray) {
+                        i32 chunk_cnt = 0;
+                        tok = get_i32(bytes, mp, chunk_cnt) && chunk_cnt >= 0 &&
+                              static_cast<size_t>(chunk_cnt) <= (bytes.size() - mp) / 4 &&
+                              skip_n(static_cast<size_t>(chunk_cnt) * 4);
+                    } else if (tok && ue4_ver >= kUE4AddedChunkId) {
+                        tok = skip_n(4);
+                    }
+                    if (tok && ue4_ver >= kUE4PreloadDependencies) {
+                        i32 pd_cnt = 0, pd_off = 0;
+                        tok = get_i32(bytes, mp, pd_cnt) && read_off_slot(pd_off);
+                    }
+                    if (tok && ue5_ver >= kUE5NamesReferencedFromExportData) {
+                        i32 nr_cnt = 0;
+                        const size_t nr_pos = mp;
+                        if (get_i32(bytes, mp, nr_cnt)) {
+                            layout->has_names_ref_count = true;
+                            layout->names_ref_count_pos = nr_pos;
+                            layout->names_ref_count = nr_cnt;
+                        } else {
+                            tok = false;
+                        }
+                    }
+                    if (tok && ue5_ver >= kUE5PayloadToc) {
+                        std::int64_t pt_off = -1;
+                        const size_t pt_pos = mp;
+                        if (get_i64_le(bytes, mp, pt_off)) {
+                            layout->has_payload_toc = true;
+                            layout->payload_toc_pos = pt_pos;
+                            layout->payload_toc_offset = pt_off;
+                        } else {
+                            tok = false;
+                        }
+                    }
+                    if (tok && ue5_ver >= kUE5DataResources) {
+                        i32 dr_off = -1;
+                        const size_t dr_pos = mp;
+                        if (get_i32(bytes, mp, dr_off)) {
+                            layout->has_data_resource = true;
+                            layout->data_resource_pos = dr_pos;
+                            layout->data_resource_offset = dr_off;
+                        }
+                    }
+                }
             }
         }
     }
@@ -633,6 +797,7 @@ bool read_ue_uasset(std::span<const u8> bytes, PackageData& out, std::string& er
         }
         out.names.push_back(std::move(s));
     }
+    if (layout) layout->name_map_end = np;
 
     auto read_fname = [&](size_t& cur, std::string& dst) -> bool {
         u32 idx = 0, num = 0;
@@ -704,8 +869,10 @@ bool read_ue_uasset(std::span<const u8> bytes, PackageData& out, std::string& er
     // 3. ExportMap (version-gated across UE4.0 - UE5.8)
     size_t ep = static_cast<size_t>(export_off);
     out.exports.reserve(static_cast<size_t>(export_cnt));
+    if (layout) layout->exports.reserve(static_cast<size_t>(export_cnt));
     for (i32 i = 0; i < export_cnt; ++i) {
         ExportEntry ee;
+        ExportOffsetRecord rec;
         u64 serial_size = 0, serial_off = 0;
         if (!get_i32(bytes, ep, ee.class_index) || !get_i32(bytes, ep, ee.super_index)) {
             err_out = "truncated UE ExportMap";
@@ -724,19 +891,35 @@ bool read_ue_uasset(std::span<const u8> bytes, PackageData& out, std::string& er
             return false;
         }
         if (ue4_ver < kUE464BitExportSerialSizes) {
+            rec.is_64bit = false;
+            rec.serial_size_pos = ep;
             i32 ss = 0, so = 0;
-            if (!get_i32(bytes, ep, ss) || !get_i32(bytes, ep, so) || ss < 0 || so < 0) {
+            if (!get_i32(bytes, ep, ss)) {
+                err_out = "truncated 32-bit Export serial offsets";
+                return false;
+            }
+            rec.serial_offset_pos = ep;
+            if (!get_i32(bytes, ep, so) || ss < 0 || so < 0) {
                 err_out = "truncated 32-bit Export serial offsets";
                 return false;
             }
             serial_size = static_cast<u64>(ss);
             serial_off = static_cast<u64>(so);
         } else {
-            if (!get_u64(bytes, ep, serial_size) || !get_u64(bytes, ep, serial_off)) {
+            rec.is_64bit = true;
+            rec.serial_size_pos = ep;
+            if (!get_u64(bytes, ep, serial_size)) {
+                err_out = "truncated 64-bit Export serial offsets";
+                return false;
+            }
+            rec.serial_offset_pos = ep;
+            if (!get_u64(bytes, ep, serial_off)) {
                 err_out = "truncated 64-bit Export serial offsets";
                 return false;
             }
         }
+        rec.serial_size = serial_size;
+        rec.serial_offset = serial_off;
         // bForcedExport, bNotForClient, bNotForServer (3 * u32)
         if (ep + 12 > bytes.size()) { err_out = "truncated Export flags"; return false; }
         ep += 12;
@@ -768,11 +951,19 @@ bool read_ue_uasset(std::span<const u8> bytes, PackageData& out, std::string& er
             ep += 20;  // 5 * i32
         }
         if (!unversioned && ue5_ver >= kUE5ScriptSerializationOffset) {
-            if (!get_u64(bytes, ep, ee.script_start_offset) ||
-                !get_u64(bytes, ep, ee.script_end_offset)) {
+            rec.has_script_offsets = true;
+            rec.script_start_pos = ep;
+            if (!get_u64(bytes, ep, ee.script_start_offset)) {
                 err_out = "truncated Export ScriptSerialization offsets";
                 return false;
             }
+            rec.script_end_pos = ep;
+            if (!get_u64(bytes, ep, ee.script_end_offset)) {
+                err_out = "truncated Export ScriptSerialization offsets";
+                return false;
+            }
+            rec.script_start = ee.script_start_offset;
+            rec.script_end = ee.script_end_offset;
         }
 
         if (serial_off <= bytes.size() && serial_size <= bytes.size() - serial_off) {
@@ -781,7 +972,592 @@ bool read_ue_uasset(std::span<const u8> bytes, PackageData& out, std::string& er
                                bytes.begin() + static_cast<std::ptrdiff_t>(serial_off + serial_size));
         }
         out.exports.push_back(std::move(ee));
+        if (layout) layout->exports.push_back(rec);
     }
+    if (layout) {
+        std::string terr;
+        layout->has_trailer = inspect_package_trailer(bytes, layout->trailer, terr);
+        if (layout->has_trailer) {
+            out.payload_ids.reserve(layout->trailer.payloads.size());
+            for (const auto& p : layout->trailer.payloads) out.payload_ids.push_back(p.id_hex);
+        }
+    } else {
+        PackageTrailerLayout tr;
+        std::string terr;
+        if (inspect_package_trailer(bytes, tr, terr)) {
+            out.payload_ids.reserve(tr.payloads.size());
+            for (const auto& p : tr.payloads) out.payload_ids.push_back(p.id_hex);
+        }
+    }
+    return true;
+}
+
+bool inspect_package_trailer(std::span<const u8> bytes,
+                             PackageTrailerLayout& trailer_out,
+                             std::string& err_out) {
+    trailer_out = {};
+    constexpr u64 kFooterTag = 0x29BFCA045138DE76ull;
+    constexpr u64 kHeaderTag = 0xD1C43B2E80A5F697ull;
+    constexpr size_t kFooterSize = 20;
+    constexpr size_t kStaticHeaderSize = 28;
+    if (bytes.size() < kFooterSize + kStaticHeaderSize) {
+        err_out = "file too small for FPackageTrailer";
+        return false;
+    }
+    const size_t fpos = bytes.size() - kFooterSize;
+    u64 ftag = 0, tlen = 0;
+    std::memcpy(&ftag, bytes.data() + fpos, 8);
+    std::memcpy(&tlen, bytes.data() + fpos + 8, 8);
+    if (ftag != kFooterTag) {
+        err_out = "no FPackageTrailer footer tag";
+        return false;
+    }
+    if (tlen == 0 || tlen > bytes.size()) {
+        err_out = "FPackageTrailer length out of range";
+        return false;
+    }
+    const size_t tstart = bytes.size() - static_cast<size_t>(tlen);
+    if (tstart + kStaticHeaderSize > bytes.size()) {
+        err_out = "truncated FPackageTrailer header";
+        return false;
+    }
+    u64 htag = 0, plen = 0;
+    u32 ver = 0, hlen = 0, num = 0;
+    std::memcpy(&htag, bytes.data() + tstart, 8);
+    std::memcpy(&ver, bytes.data() + tstart + 8, 4);
+    std::memcpy(&hlen, bytes.data() + tstart + 12, 4);
+    std::memcpy(&plen, bytes.data() + tstart + 16, 8);
+    std::memcpy(&num, bytes.data() + tstart + 24, 4);
+    if (htag != kHeaderTag) {
+        err_out = "FPackageTrailer header tag mismatch";
+        return false;
+    }
+    if (hlen < kStaticHeaderSize || hlen > tlen) {
+        err_out = "FPackageTrailer header length out of range";
+        return false;
+    }
+    trailer_out.trailer_offset = tstart;
+    trailer_out.payload_segment_offset = tstart + hlen;
+    trailer_out.payloads_data_length = static_cast<i64>(plen);
+    trailer_out.version = static_cast<i32>(ver);
+    if (num == 0) return true;
+
+    const size_t entry_size = 44u + (ver >= 2u ? 4u : 0u) + (ver >= 1u ? 1u : 0u);
+    const size_t table_bytes = hlen - kStaticHeaderSize;
+    if (table_bytes != entry_size * static_cast<size_t>(num) ||
+        tstart + hlen > bytes.size()) {
+        err_out = "FPackageTrailer lookup table size mismatch";
+        return false;
+    }
+    trailer_out.payloads.reserve(num);
+    for (u32 i = 0; i < num; ++i) {
+        const size_t e = tstart + kStaticHeaderSize + static_cast<size_t>(i) * entry_size;
+        TrailerPayloadRecord rec;
+        rec.id_hex = bytes_to_hex(bytes.subspan(e, 20));
+        rec.offset_field_pos = e + 20;
+        std::memcpy(&rec.offset_in_file, bytes.data() + e + 20, 8);
+        std::memcpy(&rec.compressed_size, bytes.data() + e + 28, 8);
+        std::memcpy(&rec.raw_size, bytes.data() + e + 36, 8);
+        if (ver >= 2u) {
+            std::memcpy(&rec.flags, bytes.data() + e + 44, 2);
+            std::memcpy(&rec.filter_flags, bytes.data() + e + 46, 2);
+            rec.access_mode = bytes[e + 48];
+        } else if (ver >= 1u) {
+            rec.access_mode = bytes[e + 44];
+        }
+        trailer_out.payloads.push_back(std::move(rec));
+    }
+    return true;
+}
+
+static void relocate_trailer_referenced_offsets(std::vector<u8>& buf,
+                                                RealPackageLayout& layout,
+                                                i64 insert_pos,
+                                                i64 delta) {
+    if (!layout.has_trailer || delta == 0) return;
+    if (static_cast<i64>(layout.trailer.trailer_offset) >= insert_pos) {
+        layout.trailer.trailer_offset = static_cast<u64>(static_cast<i64>(layout.trailer.trailer_offset) + delta);
+        layout.trailer.payload_segment_offset = static_cast<u64>(static_cast<i64>(layout.trailer.payload_segment_offset) + delta);
+    }
+    for (auto& rec : layout.trailer.payloads) {
+        if (static_cast<i64>(rec.offset_field_pos) >= insert_pos) {
+            rec.offset_field_pos = static_cast<u64>(static_cast<i64>(rec.offset_field_pos) + delta);
+        }
+        if (rec.access_mode == 1u && rec.offset_in_file >= insert_pos &&
+            rec.offset_field_pos + 8 <= buf.size()) {
+            rec.offset_in_file += delta;
+            std::memcpy(buf.data() + rec.offset_field_pos, &rec.offset_in_file, 8);
+        }
+    }
+}
+
+static void write_u64_at(std::vector<u8>& buf, u64 pos, u64 val);
+static void write_i64_at(std::vector<u8>& buf, u64 pos, i64 val);
+static void write_i32_at(std::vector<u8>& buf, u64 pos, i32 val);
+
+static void apply_insert_relocations(std::vector<u8>& result,
+                                     RealPackageLayout& layout,
+                                     i64 insert_pos,
+                                     i32 delta,
+                                     bool shift_name_offset) {
+    auto shift_pos = [&](u64 pos) -> u64 {
+        return static_cast<i64>(pos) >= insert_pos ? (pos + static_cast<u64>(delta)) : pos;
+    };
+    if (layout.has_total_header_size) {
+        layout.total_header_size_pos = shift_pos(layout.total_header_size_pos);
+        write_i32_at(result, layout.total_header_size_pos,
+                     static_cast<i32>(layout.total_header_size) + delta);
+    }
+    if (shift_name_offset && layout.name_offset >= insert_pos) {
+        write_i32_at(result, shift_pos(layout.name_offset_pos), layout.name_offset + delta);
+    }
+    for (const auto& slot : layout.header_offsets) {
+        if (slot.value >= insert_pos) {
+            write_i32_at(result, shift_pos(slot.pos), slot.value + delta);
+        }
+    }
+    for (const auto& rec : layout.exports) {
+        if (static_cast<i64>(rec.serial_offset) >= insert_pos) {
+            const u64 off_pos = shift_pos(rec.serial_offset_pos);
+            if (rec.is_64bit) {
+                write_u64_at(result, off_pos, rec.serial_offset + static_cast<u64>(delta));
+            } else {
+                write_i32_at(result, off_pos, static_cast<i32>(rec.serial_offset) + delta);
+            }
+        }
+    }
+    auto shift_i64 = [&](bool present, u64& pos, i64& off) {
+        if (!present) return;
+        pos = shift_pos(pos);
+        if (off >= insert_pos) {
+            off += delta;
+            write_i64_at(result, pos, off);
+        }
+    };
+    shift_i64(layout.has_bulk_data_start, layout.bulk_data_start_pos, layout.bulk_data_start_offset);
+    shift_i64(layout.has_payload_toc, layout.payload_toc_pos, layout.payload_toc_offset);
+    if (layout.has_data_resource) {
+        layout.data_resource_pos = shift_pos(layout.data_resource_pos);
+        if (layout.data_resource_offset > 0 && layout.data_resource_offset >= insert_pos) {
+            layout.data_resource_offset += delta;
+            write_i32_at(result, layout.data_resource_pos, layout.data_resource_offset);
+        }
+    }
+    if (layout.has_asset_registry_offset && layout.asset_registry_offset >= insert_pos) {
+        const size_t new_ar = static_cast<size_t>(layout.asset_registry_offset + delta);
+        if (new_ar + 8 <= result.size()) {
+            i64 ar_dep_off = -1;
+            std::memcpy(&ar_dep_off, result.data() + new_ar, 8);
+            if (ar_dep_off >= insert_pos) {
+                ar_dep_off += delta;
+                write_i64_at(result, new_ar, ar_dep_off);
+            }
+        }
+    }
+    relocate_trailer_referenced_offsets(result, layout, insert_pos, delta);
+}
+
+bool read_ue_uasset(std::span<const u8> bytes, PackageData& out, std::string& err_out,
+                    const PackageReadOptions& opts) {
+    return read_ue_uasset_inner(bytes, out, err_out, opts, nullptr);
+}
+
+bool inspect_real_package_layout(std::span<const u8> bytes,
+                                 RealPackageLayout& layout_out,
+                                 std::string& err_out,
+                                 const PackageReadOptions& opts) {
+    PackageData pkg;
+    return read_ue_uasset_inner(bytes, pkg, err_out, opts, &layout_out);
+}
+
+bool update_package_saved_hash(std::span<u8> bytes, const RealPackageLayout& layout) {
+    if (!layout.has_saved_hash) return true;
+    if (layout.saved_hash_pos + 20 > bytes.size()) return false;
+    std::memset(bytes.data() + layout.saved_hash_pos, 0, 20);
+    size_t hash_end = bytes.size();
+    if (layout.has_payload_toc && layout.payload_toc_offset > 0 &&
+        static_cast<u64>(layout.payload_toc_offset) <= bytes.size()) {
+        hash_end = static_cast<size_t>(layout.payload_toc_offset);
+    }
+    blake3_hasher hasher;
+    blake3_hasher_init(&hasher);
+    blake3_hasher_update(&hasher, bytes.data(), hash_end);
+    u8 digest[20]{};
+    blake3_hasher_finalize(&hasher, digest, sizeof(digest));
+    std::memcpy(bytes.data() + layout.saved_hash_pos, digest, 20);
+    return true;
+}
+
+static void write_u64_at(std::vector<u8>& buf, u64 pos, u64 val) {
+    std::memcpy(buf.data() + static_cast<size_t>(pos), &val, 8);
+}
+
+static void write_i64_at(std::vector<u8>& buf, u64 pos, i64 val) {
+    std::memcpy(buf.data() + static_cast<size_t>(pos), &val, 8);
+}
+
+static void write_i32_at(std::vector<u8>& buf, u64 pos, i32 val) {
+    std::memcpy(buf.data() + static_cast<size_t>(pos), &val, 4);
+}
+
+bool rewrite_ue_uasset_exports(std::span<const u8> original_bytes,
+                               std::span<const ExportRewrite> edits,
+                               std::vector<u8>& out_bytes,
+                               std::string& err_out,
+                               const PackageReadOptions& opts) {
+    PackageData pkg;
+    RealPackageLayout layout;
+    if (!read_ue_uasset_inner(original_bytes, pkg, err_out, opts, &layout)) return false;
+
+    std::unordered_map<size_t, const ExportRewrite*> edit_map;
+    bool size_changed = false;
+    for (const auto& ed : edits) {
+        if (ed.export_index >= layout.exports.size()) {
+            err_out = "export index out of range";
+            return false;
+        }
+        if (!edit_map.emplace(ed.export_index, &ed).second) {
+            err_out = "duplicate export rewrite index";
+            return false;
+        }
+        const auto& rec = layout.exports[ed.export_index];
+        if (rec.serial_offset > original_bytes.size() ||
+            rec.serial_size > original_bytes.size() - rec.serial_offset) {
+            err_out = "source export out of bounds";
+            return false;
+        }
+        if (!rec.is_64bit && ed.bytes.size() > static_cast<size_t>(std::numeric_limits<i32>::max())) {
+            err_out = "32-bit export size overflow";
+            return false;
+        }
+        if (ed.update_script_offsets) {
+            if (!rec.has_script_offsets) {
+                err_out = "export has no script serialization offsets";
+                return false;
+            }
+            if (ed.script_start_offset > ed.script_end_offset ||
+                ed.script_end_offset > ed.bytes.size()) {
+                err_out = "invalid updated script offsets";
+                return false;
+            }
+        }
+        if (ed.bytes.size() != rec.serial_size) size_changed = true;
+    }
+
+    if (!size_changed) {
+        out_bytes.assign(original_bytes.begin(), original_bytes.end());
+        for (const auto& ed : edits) {
+            const auto& rec = layout.exports[ed.export_index];
+            std::memcpy(out_bytes.data() + static_cast<size_t>(rec.serial_offset),
+                        ed.bytes.data(), ed.bytes.size());
+            if (ed.update_script_offsets) {
+                write_u64_at(out_bytes, rec.script_start_pos, ed.script_start_offset);
+                write_u64_at(out_bytes, rec.script_end_pos, ed.script_end_offset);
+            }
+        }
+        if (!update_package_saved_hash(out_bytes, layout)) {
+            err_out = "failed to update SavedHash";
+            return false;
+        }
+        return true;
+    }
+
+    if (layout.exports.empty()) {
+        err_out = "no exports to rewrite";
+        return false;
+    }
+    std::vector<size_t> order(layout.exports.size());
+    std::iota(order.begin(), order.end(), 0);
+    std::sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+        return layout.exports[a].serial_offset < layout.exports[b].serial_offset;
+    });
+
+    u64 prev_end = 0;
+    for (size_t i = 0; i < order.size(); ++i) {
+        const auto& rec = layout.exports[order[i]];
+        if (rec.serial_offset > original_bytes.size() ||
+            rec.serial_size > original_bytes.size() - rec.serial_offset) {
+            err_out = "source export out of bounds";
+            return false;
+        }
+        if (i > 0 && rec.serial_offset < prev_end) {
+            err_out = "overlapping exports cannot be shifted safely";
+            return false;
+        }
+        if (layout.total_header_size > 0 && rec.serial_offset < layout.total_header_size) {
+            err_out = "export overlaps package header";
+            return false;
+        }
+        prev_end = rec.serial_offset + rec.serial_size;
+    }
+
+    const u64 exports_start = layout.exports[order.front()].serial_offset;
+    const u64 exports_end = prev_end;
+
+    std::vector<u8> result;
+    result.reserve(original_bytes.size());
+    result.insert(result.end(), original_bytes.begin(),
+                  original_bytes.begin() + static_cast<std::ptrdiff_t>(exports_start));
+
+    u64 cursor = exports_start;
+    for (size_t idx : order) {
+        const auto& rec = layout.exports[idx];
+        if (rec.serial_offset > cursor) {
+            result.insert(result.end(),
+                          original_bytes.begin() + static_cast<std::ptrdiff_t>(cursor),
+                          original_bytes.begin() + static_cast<std::ptrdiff_t>(rec.serial_offset));
+        }
+        const u64 new_off = static_cast<u64>(result.size());
+        auto it = edit_map.find(idx);
+        u64 new_size = rec.serial_size;
+        if (it != edit_map.end()) {
+            const auto& ed = *it->second;
+            result.insert(result.end(), ed.bytes.begin(), ed.bytes.end());
+            new_size = static_cast<u64>(ed.bytes.size());
+            if (ed.update_script_offsets) {
+                write_u64_at(result, rec.script_start_pos, ed.script_start_offset);
+                write_u64_at(result, rec.script_end_pos, ed.script_end_offset);
+            }
+        } else {
+            result.insert(result.end(),
+                          original_bytes.begin() + static_cast<std::ptrdiff_t>(rec.serial_offset),
+                          original_bytes.begin() + static_cast<std::ptrdiff_t>(rec.serial_offset + rec.serial_size));
+        }
+        if (rec.is_64bit) {
+            write_u64_at(result, rec.serial_size_pos, new_size);
+            write_u64_at(result, rec.serial_offset_pos, new_off);
+        } else {
+            if (new_off > static_cast<u64>(std::numeric_limits<i32>::max()) ||
+                new_size > static_cast<u64>(std::numeric_limits<i32>::max())) {
+                err_out = "32-bit export offset/size overflow";
+                return false;
+            }
+            write_i32_at(result, rec.serial_size_pos, static_cast<i32>(new_size));
+            write_i32_at(result, rec.serial_offset_pos, static_cast<i32>(new_off));
+        }
+        cursor = rec.serial_offset + rec.serial_size;
+    }
+
+    const u64 new_exports_end = static_cast<u64>(result.size());
+    if (exports_end < original_bytes.size()) {
+        result.insert(result.end(),
+                      original_bytes.begin() + static_cast<std::ptrdiff_t>(exports_end),
+                      original_bytes.end());
+    }
+
+    const i64 delta = static_cast<i64>(new_exports_end) - static_cast<i64>(exports_end);
+    RealPackageLayout updated_layout = layout;
+    auto shift_i64 = [&](bool present, u64 pos, i64& off) {
+        if (present && off >= static_cast<i64>(exports_end)) {
+            off += delta;
+            write_i64_at(result, pos, off);
+        }
+    };
+    shift_i64(updated_layout.has_bulk_data_start, updated_layout.bulk_data_start_pos,
+              updated_layout.bulk_data_start_offset);
+    shift_i64(updated_layout.has_payload_toc, updated_layout.payload_toc_pos,
+              updated_layout.payload_toc_offset);
+    if (updated_layout.has_data_resource &&
+        updated_layout.data_resource_offset >= static_cast<i64>(exports_end)) {
+        updated_layout.data_resource_offset += static_cast<i32>(delta);
+        write_i32_at(result, updated_layout.data_resource_pos, updated_layout.data_resource_offset);
+    }
+    relocate_trailer_referenced_offsets(result, updated_layout, static_cast<i64>(exports_end), delta);
+
+    if (!update_package_saved_hash(result, updated_layout)) {
+        err_out = "failed to update SavedHash";
+        return false;
+    }
+    out_bytes.swap(result);
+    return true;
+}
+
+static std::uint32_t ue_strihash_deprecated(std::string_view s) {
+    static const auto table = [] {
+        std::array<std::uint32_t, 256> t{};
+        for (std::uint32_t i = 0; i < 256; ++i) {
+            std::uint32_t c = i << 24;
+            for (int b = 0; b < 8; ++b) {
+                c = (c & 0x80000000u) ? ((c << 1) ^ 0x04C11DB7u) : (c << 1);
+            }
+            t[i] = c;
+        }
+        return t;
+    }();
+    std::uint32_t hash = 0;
+    for (unsigned char ch : s) {
+        if (ch >= 'a' && ch <= 'z') ch = static_cast<unsigned char>(ch - 32);
+        hash = (hash >> 8) ^ table[(hash ^ ch) & 0xFFu];
+    }
+    return hash & 0xFFFFu;
+}
+
+static std::uint32_t ue_strcrc32_u16(std::string_view s) {
+    static const auto table = [] {
+        std::array<std::uint32_t, 256> t{};
+        for (std::uint32_t i = 0; i < 256; ++i) {
+            std::uint32_t c = i;
+            for (int b = 0; b < 8; ++b) {
+                c = (c & 1u) ? ((c >> 1) ^ 0xEDB88320u) : (c >> 1);
+            }
+            t[i] = c;
+        }
+        return t;
+    }();
+    std::uint32_t crc = 0xFFFFFFFFu;
+    for (unsigned char ch : s) {
+        u8 buf[4] = {ch, 0, 0, 0};
+        for (u8 b : buf) crc = (crc >> 8) ^ table[(crc ^ b) & 0xFFu];
+    }
+    return (~crc) & 0xFFFFu;
+}
+
+bool append_ue_uasset_names(std::span<const u8> original_bytes,
+                            std::span<const std::string> new_names,
+                            std::vector<u8>& out_bytes,
+                            std::vector<i32>& out_indices,
+                            std::string& err_out,
+                            const PackageReadOptions& opts) {
+    PackageData pkg;
+    RealPackageLayout layout;
+    if (!read_ue_uasset_inner(original_bytes, pkg, err_out, opts, &layout)) return false;
+
+    std::unordered_map<std::string, i32> lookup;
+    lookup.reserve(pkg.names.size() + new_names.size());
+    for (size_t i = 0; i < pkg.names.size(); ++i) {
+        lookup.emplace(pkg.names[i], static_cast<i32>(i));
+    }
+
+    out_indices.clear();
+    out_indices.reserve(new_names.size());
+    std::vector<u8> inserted;
+    i32 added = 0;
+    for (const auto& name : new_names) {
+        auto it = lookup.find(name);
+        if (it != lookup.end()) {
+            out_indices.push_back(it->second);
+            continue;
+        }
+        for (unsigned char c : name) {
+            if (c >= 0x80u) {
+                err_out = "non-ASCII NameMap append is not supported yet";
+                return false;
+            }
+        }
+        const i32 idx = layout.name_count + added;
+        lookup.emplace(name, idx);
+        out_indices.push_back(idx);
+        ++added;
+
+        std::vector<u8> fs = encode_fstring_bytes(name);
+        inserted.insert(inserted.end(), fs.begin(), fs.end());
+        if (layout.has_name_hashes) {
+            const std::uint16_t nc = static_cast<std::uint16_t>(ue_strihash_deprecated(name));
+            const std::uint16_t cp = static_cast<std::uint16_t>(ue_strcrc32_u16(name));
+            const size_t o = inserted.size();
+            inserted.resize(o + 4);
+            std::memcpy(inserted.data() + o, &nc, 2);
+            std::memcpy(inserted.data() + o + 2, &cp, 2);
+        }
+    }
+
+    if (added == 0) {
+        out_bytes.assign(original_bytes.begin(), original_bytes.end());
+        return true;
+    }
+    if (layout.name_map_end > original_bytes.size() ||
+        inserted.size() > static_cast<size_t>(std::numeric_limits<i32>::max())) {
+        err_out = "invalid NameMap insert position or size overflow";
+        return false;
+    }
+
+    const i32 delta = static_cast<i32>(inserted.size());
+    const i64 name_end = static_cast<i64>(layout.name_map_end);
+    std::vector<u8> result;
+    result.reserve(original_bytes.size() + inserted.size());
+    result.insert(result.end(), original_bytes.begin(),
+                  original_bytes.begin() + static_cast<std::ptrdiff_t>(layout.name_map_end));
+    result.insert(result.end(), inserted.begin(), inserted.end());
+    result.insert(result.end(),
+                  original_bytes.begin() + static_cast<std::ptrdiff_t>(layout.name_map_end),
+                  original_bytes.end());
+
+    write_i32_at(result, layout.name_count_pos, layout.name_count + added);
+    if (layout.has_names_ref_count && layout.names_ref_count == layout.name_count) {
+        write_i32_at(result, layout.names_ref_count_pos, layout.names_ref_count + added);
+    }
+    RealPackageLayout updated = layout;
+    apply_insert_relocations(result, updated, name_end, delta, false);
+
+    if (!update_package_saved_hash(result, updated)) {
+        err_out = "failed to update SavedHash";
+        return false;
+    }
+    out_bytes.swap(result);
+    return true;
+}
+
+bool set_ue_uasset_custom_version(std::span<const u8> original_bytes,
+                                  std::string_view guid_or_name,
+                                  i32 version,
+                                  std::vector<u8>& out_bytes,
+                                  std::string& err_out,
+                                  const PackageReadOptions& opts) {
+    const std::string key = resolve_custom_version_key(guid_or_name);
+    if (key.empty() || key.rfind("enum:", 0) == 0) {
+        err_out = "invalid CustomVersion GUID or name: " + std::string(guid_or_name);
+        return false;
+    }
+    std::array<u8, 16> guid_disk{};
+    if (!parse_ue_guid_to_disk(key, guid_disk)) {
+        err_out = "failed to parse CustomVersion GUID: " + key;
+        return false;
+    }
+
+    PackageData pkg;
+    RealPackageLayout layout;
+    if (!read_ue_uasset_inner(original_bytes, pkg, err_out, opts, &layout)) return false;
+
+    for (const auto& rec : layout.custom_versions) {
+        if (rec.key == key) {
+            std::vector<u8> result(original_bytes.begin(), original_bytes.end());
+            write_i32_at(result, rec.version_pos, version);
+            if (!update_package_saved_hash(result, layout)) {
+                err_out = "failed to update SavedHash";
+                return false;
+            }
+            out_bytes.swap(result);
+            return true;
+        }
+    }
+
+    if (!layout.has_custom_versions_optimized || layout.custom_version_end > original_bytes.size()) {
+        err_out = "inserting CustomVersion is only supported for optimized format (LegacyFileVersion <= -6)";
+        return false;
+    }
+
+    constexpr i32 kDelta = 20;
+    const i64 cv_end = static_cast<i64>(layout.custom_version_end);
+    std::vector<u8> result;
+    result.reserve(original_bytes.size() + kDelta);
+    result.insert(result.end(), original_bytes.begin(),
+                  original_bytes.begin() + static_cast<std::ptrdiff_t>(layout.custom_version_end));
+    result.insert(result.end(), guid_disk.begin(), guid_disk.end());
+    result.resize(result.size() + 4);
+    std::memcpy(result.data() + result.size() - 4, &version, 4);
+    result.insert(result.end(),
+                  original_bytes.begin() + static_cast<std::ptrdiff_t>(layout.custom_version_end),
+                  original_bytes.end());
+
+    write_i32_at(result, layout.custom_version_count_pos, static_cast<i32>(layout.custom_version_count + 1));
+    RealPackageLayout updated = layout;
+    apply_insert_relocations(result, updated, cv_end, kDelta, true);
+
+    if (!update_package_saved_hash(result, updated)) {
+        err_out = "failed to update SavedHash";
+        return false;
+    }
+    out_bytes.swap(result);
     return true;
 }
 
@@ -921,6 +1697,16 @@ static Model project_package(const PackageData& pkg, std::string_view vsl_packag
             oss << "    TailHex = " << escape_vsl_str(bytes_to_hex(exp.raw_tail)) << "\n";
         }
         oss << "}\n";
+    }
+
+    if (!pkg.payload_ids.empty()) {
+        oss << "Payloads = [";
+        for (size_t i = 0; i < pkg.payload_ids.size(); ++i) {
+            if (i > 0) oss << ", ";
+            const size_t n = std::min<size_t>(pkg.payload_ids[i].size(), 16);
+            oss << "@" << pkg.payload_ids[i].substr(0, n);
+        }
+        oss << "]\n";
     }
 
     auto parsed = text::parse_text(oss.str());

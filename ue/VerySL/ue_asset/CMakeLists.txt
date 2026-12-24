@@ -1,5 +1,8 @@
 add_library(vsl_ext_ue_asset STATIC
+    src/atomic_write.cpp
     src/custom_versions.cpp
+    src/dirty_manifest.cpp
+    src/payload_index.cpp
     src/package.cpp
     src/asset_index.cpp
     src/extract_versions.cpp

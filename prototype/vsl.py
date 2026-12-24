@@ -66,7 +66,7 @@ K = dict(
     LBRACE="LBRACE", RBRACE="RBRACE", LBRACKET="LBRACKET", RBRACKET="RBRACKET",
     LPAREN="LPAREN", RPAREN="RPAREN", LANGLE="LANGLE", RANGLE="RANGLE",
     COLON="COLON", COMMA="COMMA", DOT="DOT", DOTDOT="DOTDOT", SLASH="SLASH",
-    HASH="HASH", MOUNT="MOUNT", BANG="BANG", EQUALS="EQUALS", LARROW="LARROW",
+    HASH="HASH", MOUNT="MOUNT", AT="AT", BANG="BANG", EQUALS="EQUALS", LARROW="LARROW",
     RARROW="RARROW", BIARROW="BIARROW", FATARROW="FATARROW",
     NEWLINE="NEWLINE", EOF="EOF", RESERVED="RESERVED", ERROR="ERROR",
 )
@@ -290,8 +290,16 @@ class Tokenizer:
         if ch == "#":
             self.adv(); self.add(K["MOUNT"] if nxt == "[" else K["HASH"], "#"); return
         if ch == "@":
-            self.error("E0132", "`@` is reserved; use `#[...]`")
-            self.adv(); self.add(K["ERROR"], "@"); return
+            start = self.i
+            self.adv()
+            if self.peek() in ('"', "'"):
+                self.add(K["AT"], "@", "")
+                return
+            chars: list[str] = []
+            while self.peek() and (self.peek().isalnum() or self.peek() in "_.:/#-"):
+                chars.append(self.adv())
+            self.add(K["AT"], self.src[start:self.i], "".join(chars))
+            return
         if ch == "!":
             self.adv(); self.add(K["BANG"], "!"); return
         self.error("E0005", f"illegal character {ch!r}")
@@ -868,6 +876,9 @@ class Parser:
                 self.diags.add("E0133", "decorator has no host Entry", t.line, t.col)
                 return Entry(mounts=prefix)
 
+        if not value_context and self.at(K["AT"]):
+            t = self.cur()
+            raise ParseError("E0132", "`@` is only valid as a value-position data reference; use `#[...]` for metadata", t)
         head: Optional[Ref] = None
         typeargs: list[Type] = []
         params: Optional[Container] = None
@@ -1016,7 +1027,7 @@ class Parser:
     def starts_value(self) -> bool:
         t = self.cur()
         if t.kind in (K["INT"], K["FLOAT"], K["STRING"], K["LBRACE"],
-                      K["LBRACKET"], K["MOUNT"]):
+                      K["LBRACKET"], K["MOUNT"], K["AT"]):
             return True
         if t.kind == K["IDENT"] and t.text in ("nan", "inf"):
             return True
@@ -1235,6 +1246,15 @@ class Parser:
         if t.kind == K["STRING"]:
             self.pos += 1
             return Scalar("string", t.value)
+        if t.kind == K["AT"]:
+            self.pos += 1
+            if t.value:
+                return Scalar("dataref", t.value)
+            if self.at(K["STRING"]):
+                st = self.cur()
+                self.pos += 1
+                return Scalar("dataref", st.value)
+            raise ParseError("E0132", "expected raw data reference after `@`", t)
         if t.kind == K["IDENT"] and t.text == "nan":
             self.pos += 1
             return Scalar("nan")

@@ -13,6 +13,16 @@ namespace vsl::ext::ue_asset {
 
 using i32 = std::int32_t;
 
+inline constexpr std::string_view kVerySLCustomVersionGuidHex = "56534C304D4554414441544100000001";
+
+enum VerySLDirtyFlag : i32 {
+    kVerySLDirtyNone = 0,
+    kVerySLDirtyRescanAssetRegistry = 1 << 0,
+    kVerySLDirtyRecompileBlueprint = 1 << 1,
+    kVerySLDirtyRecompileMaterial = 1 << 2,
+    kVerySLDirtyResavePackage = 1 << 3,
+};
+
 /// LegacyFileVersion selects the on-disk custom version format.
 enum class CustomVersionFormat : u8 {
     Enums = 0,

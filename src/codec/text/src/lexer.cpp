@@ -349,11 +349,30 @@ private:
             case ',': adv(); add_simple(TokKind::Comma, ",", sl, sc, start); return;
             case '/': adv(); add_simple(TokKind::Slash, "/", sl, sc, start); return;
             case '#': adv(); add_simple(TokKind::Hash, "#", sl, sc, start); return;
-            case '@':
+            case '@': {
                 adv();
-                res_.diags.error("E0132", "`@` is reserved; use `#[...]` for metadata", sl, sc);
-                add_simple(TokKind::Reserved, "@", sl, sc, start);
+                if (peek() == '"' || peek() == '\'') {
+                    add_simple(TokKind::At, "@", sl, sc, start);
+                    return;
+                }
+                std::string body;
+                auto is_data_ref_ch = [](char c) {
+                    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                           (c >= '0' && c <= '9') || c == '_' || c == '.' ||
+                           c == ':' || c == '/' || c == '#' || c == '-';
+                };
+                while (is_data_ref_ch(peek())) body.push_back(adv());
+                Token tok;
+                tok.kind = TokKind::At;
+                tok.text = "@" + body;
+                tok.str_val = std::move(body);
+                tok.line = sl;
+                tok.col = sc;
+                tok.offset = static_cast<u32>(start);
+                tok.length = static_cast<u32>(i_ - start);
+                res_.tokens.push_back(std::move(tok));
                 return;
+            }
             case '!': adv(); add_simple(TokKind::Bang, "!", sl, sc, start); return;
             default:
                 adv();

@@ -59,11 +59,16 @@ body            = "=>" , ( block | list ) ;
 value           = literal
                 | ref
                 | eval-ref
+                | data-ref
                 | block
                 | list
                 | entry-value ;
 
 eval-ref        = "${" , ref , "}" ;
+
+data-ref        = "@" , data-locator , [ "(" , [ member , { sep , member } , [ sep ] ] , ")" ] , [ "#" , data-digest ] ;
+data-locator    = "#" , decimal-id | path-body | STRING ;
+data-digest     = IDENT , ":" , digest-hex | digest-hex ;
 
 entry-value     = [ prefix-decorators ] ,
                   ref , [ "<" , type-arg , { "," , type-arg } , [ "," ] , ">" ] ,

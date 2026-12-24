@@ -1606,6 +1606,21 @@ bool leaf_values_equal(const Model& a, u32 va, const Model& b, u32 vb) {
         }
         case ValueKind::String:
             return a.str(static_cast<u32>(ra.payload)) == b.str(static_cast<u32>(rb.payload));
+        case ValueKind::DataRef: {
+            const u32 da_id = static_cast<u32>(ra.payload);
+            const u32 db_id = static_cast<u32>(rb.payload);
+            if (da_id == kNullId || db_id == kNullId) return da_id == db_id;
+            if (da_id >= a.data_refs.size() || db_id >= b.data_refs.size()) return false;
+            const auto& da = a.data_refs[da_id];
+            const auto& db = b.data_refs[db_id];
+            if (a.str(da.locator) != b.str(db.locator) ||
+                a.str(da.digest_algo) != b.str(db.digest_algo) ||
+                a.str(da.digest_hex) != b.str(db.digest_hex)) {
+                return false;
+            }
+            if ((da.params == 0) != (db.params == 0)) return false;
+            return !da.params;
+        }
         case ValueKind::Ref:
         case ValueKind::Eval: {
             u32 ria = static_cast<u32>(ra.payload);
@@ -1925,6 +1940,8 @@ ValueDeltaEntry extract_leaf_entry(const Model& m, u32 slot_id, u32 vid) {
         case ValueKind::String:
             out.str_val = std::string(m.str(static_cast<u32>(vr.payload)));
             break;
+        case ValueKind::DataRef:
+            break;
         case ValueKind::Ref:
         case ValueKind::Eval: {
             u32 rid = static_cast<u32>(vr.payload);
@@ -1965,6 +1982,9 @@ void write_leaf_entry(Model& m, u32 vid, const ValueDeltaEntry& entry) {
             break;
         case ValueKind::String:
             vr.payload = m.intern_string(entry.str_val);
+            break;
+        case ValueKind::DataRef:
+            vr.payload = 0;
             break;
         case ValueKind::Ref:
         case ValueKind::Eval: {

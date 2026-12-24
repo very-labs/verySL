@@ -147,6 +147,31 @@ void test_unified_addressing_and_errors() {
     for (const std::string old : {"@Doc", "@Doc(1)", "@Doc[1]", "@Doc{ text = 1 }", "@{ text = 1 }", "@Doc = {}",
                                   "@[Doc]", "@!Doc", "@!0"})
         check(has_error_code(vsl::text::parse_text(old + "\nX = 1\n").diags, "E0132"), "reject legacy form: " + old);
+    {
+        auto parsed = vsl::text::parse_text(
+            "package /demo\n"
+            "A = @#0\n"
+            "B = @a9858ab41c59a319c3f1\n"
+            "C = @blake3:4878ca0425c739fa\n"
+            "D = @\"custom:id with spaces\"\n"
+            "E = @#0(codec = oodle, raw = 262144)#iohash:a9858ab41c59a319\n"
+            "F = @pkg.uasset[#0](raw = 16)#iohash:a9858ab41c59a319\n");
+        check(!parsed.diags.has_errors(), "value-position @ data-ref parses cleanly");
+        check(parsed.model.data_refs.size() == 7, "DataRefRec table populated (sentinel + 6 refs)");
+        const auto& e_dr = parsed.model.data_refs[5];
+        check(parsed.model.str(e_dr.locator) == "#0" &&
+              e_dr.params != 0 &&
+              parsed.model.str(e_dr.digest_algo) == "iohash" &&
+              parsed.model.str(e_dr.digest_hex) == "a9858ab41c59a319",
+              "structured DataRefRec fields populated without string reparsing");
+        const auto& f_dr = parsed.model.data_refs[6];
+        check(parsed.model.str(f_dr.locator) == "pkg.uasset[#0]" && f_dr.params != 0,
+              "OpenUSD-style [entry] sub-path parsed cleanly");
+        auto printed = vsl::text::print_model(parsed.model);
+        auto reparsed = vsl::text::parse_text(printed);
+        check(!reparsed.diags.has_errors() && parsed.model.structural_equals(reparsed.model),
+              "@ data-ref roundtrips cleanly through text print/parse");
+    }
     for (const std::string invalid : {"#!A X = 1", "X = 1 @!theme", "#[] X = 1", "#[!A(2)] X = 1", "#[A,,B] X = 1", "#[A B] X = 1",
                                       "#[A, #[B]] X = 1", "!A = []", "!A = {}", "X { !A = [Flag] }",
                                       "#[!12A] X=1", "#[!0abc] X=2", "#[!01] X=1", "#[!0xA] X=1", "#[!-1] X=1"})

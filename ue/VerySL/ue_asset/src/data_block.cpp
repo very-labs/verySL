@@ -188,4 +188,51 @@ bool rewrite_export_data(const CodecRegistry& codecs, const PackageData& pkg, co
     Model native;
     return export_data(codecs, pkg, exp, data, native, error, &data, &edited);
 }
+
+bool rewrite_ue_uasset_export_tail(std::span<const u8> original_bytes,
+                                   size_t export_index,
+                                   const CodecRegistry& codecs,
+                                   const Model& edited_tail,
+                                   std::vector<u8>& out_bytes,
+                                   std::string& error,
+                                   const PackageReadOptions& opts) {
+    PackageData pkg;
+    if (!read_ue_uasset(original_bytes, pkg, error, opts)) return false;
+    if (export_index >= pkg.exports.size()) {
+        error = "export index out of range";
+        return false;
+    }
+    const auto& exp = pkg.exports[export_index];
+    std::vector<u8> bytes = exp.raw_tail;
+    TaggedPropertyBlock props;
+    std::span<const u8> tail;
+    if (!read_export_properties(pkg, exp, bytes, props, tail, error)) return false;
+    Model native;
+    auto result = codecs.read_export_tail(pkg, exp, tail, &native);
+    if (result.status != TailReadResult::Status::Decoded) {
+        error = result.error.empty() ? "unregistered export class" : result.error;
+        return false;
+    }
+    const auto* codec = codecs.find_for_class(result.target);
+    if (!codec) {
+        error = "unregistered export class";
+        return false;
+    }
+    if (codec->object_guid_prefix && !skip_object_guid(tail)) {
+        error = "invalid object guid prefix";
+        return false;
+    }
+    const auto& s = pkg.summary;
+    CodecVersionContext ctx{s.ue4_version, s.ue5_version, s.package_flags, s.legacy_file_version,
+                            &s.custom_versions, &pkg};
+    std::vector<u8> payload;
+    if (!codecs.rewrite_tail(result.target, tail, edited_tail, ctx, payload, error)) return false;
+    bytes.resize(bytes.size() - tail.size());
+    bytes.insert(bytes.end(), payload.begin(), payload.end());
+    ExportRewrite edit;
+    edit.export_index = export_index;
+    edit.bytes = std::move(bytes);
+    return rewrite_ue_uasset_exports(original_bytes, std::span<const ExportRewrite>(&edit, 1),
+                                     out_bytes, error, opts);
+}
 }  // namespace vsl::ext::ue_asset

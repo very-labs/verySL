@@ -461,11 +461,21 @@ private:
                     diags_.error("E0108", "a float cannot start with `.`; write `0.5`", sl, col_at(src_, static_cast<u32>(start)));
                 }
                 ++i_; finish_token(out, TokKind::Dot, start, sl); return;
-            case '@':
+            case '@': {
                 ++i_;
-                diags_.error("E0132", "`@` is reserved; use `#[...]` for metadata", sl, col_at(src_, static_cast<u32>(start)));
-                finish_token(out, TokKind::Reserved, start, sl);
+                if (i_ < src_.size() && (src_[i_] == '"' || src_[i_] == '\'')) {
+                    finish_token(out, TokKind::At, start, sl);
+                    return;
+                }
+                auto is_data_ref_ch = [](char c) noexcept {
+                    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                           (c >= '0' && c <= '9') || c == '_' || c == '.' ||
+                           c == ':' || c == '/' || c == '#' || c == '-';
+                };
+                while (i_ < src_.size() && is_data_ref_ch(src_[i_])) ++i_;
+                finish_token(out, TokKind::At, start, sl);
                 return;
+            }
             default:
                 ++i_;
                 if (is_reserved_char(ch)) {

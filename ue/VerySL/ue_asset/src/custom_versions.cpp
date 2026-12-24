@@ -39,6 +39,7 @@ constexpr KnownCustomVersionInfo kKnownCustomVersions[] = {
     {"VRModeObject", "FVRModeObjectVersion", "82610665107D4F548020A765611A7495"},
     {"LoadTimesObject", "FLoadTimesObjectVersion", "C2A15278BFE74AFE6C1790FF531DF755"},
     {"DestructionObject", "FDestructionObjectVersion", "174F1F0BB4C645A5B13F2EE8D0FB917D"},
+    {"VerySL", "FVerySLObjectVersion", kVerySLCustomVersionGuidHex},
 };
 
 bool iequals(std::string_view a, std::string_view b) {

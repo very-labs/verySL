@@ -73,6 +73,7 @@ struct PackageData {
     std::vector<std::string> soft_object_paths;
     std::vector<ImportEntry> imports;
     std::vector<ExportEntry> exports;
+    std::vector<std::string> payload_ids;
 };
 
 struct PackageReadOptions {
@@ -93,6 +94,128 @@ bool read_package(std::span<const u8> bytes, PackageData& out, std::string& err_
 /// Read a real UE4 or UE5 package and preserve raw export bytes.
 bool read_ue_uasset(std::span<const u8> bytes, PackageData& out, std::string& err_out,
                     const PackageReadOptions& opts = {});
+
+struct ExportOffsetRecord {
+    u64 serial_size_pos = 0;
+    u64 serial_offset_pos = 0;
+    bool is_64bit = true;
+    u64 script_start_pos = 0;
+    u64 script_end_pos = 0;
+    bool has_script_offsets = false;
+    u64 serial_size = 0;
+    u64 serial_offset = 0;
+    u64 script_start = 0;
+    u64 script_end = 0;
+};
+
+struct OffsetSlot {
+    u64 pos = 0;
+    i32 value = 0;
+};
+
+struct CustomVersionOffsetRecord {
+    std::string key;
+    u64 version_pos = 0;
+    i32 version = 0;
+};
+
+struct TrailerPayloadRecord {
+    std::string id_hex;
+    u64 offset_field_pos = 0;
+    i64 offset_in_file = 0;
+    i64 compressed_size = 0;
+    i64 raw_size = 0;
+    u16 flags = 0;
+    u16 filter_flags = 0;
+    u8 access_mode = 0;
+};
+
+struct PackageTrailerLayout {
+    u64 trailer_offset = 0;
+    u64 payload_segment_offset = 0;
+    i64 payloads_data_length = 0;
+    i32 version = 0;
+    std::vector<TrailerPayloadRecord> payloads;
+};
+
+struct RealPackageLayout {
+    u64 saved_hash_pos = 0;
+    bool has_saved_hash = false;
+    u64 custom_version_count_pos = 0;
+    u32 custom_version_count = 0;
+    u64 custom_version_end = 0;
+    bool has_custom_versions_optimized = false;
+    std::vector<CustomVersionOffsetRecord> custom_versions;
+    u64 total_header_size_pos = 0;
+    bool has_total_header_size = false;
+    u64 total_header_size = 0;
+    u64 name_count_pos = 0;
+    i32 name_count = 0;
+    u64 name_offset_pos = 0;
+    i32 name_offset = 0;
+    u64 name_map_end = 0;
+    bool has_name_hashes = false;
+    u64 names_ref_count_pos = 0;
+    i32 names_ref_count = 0;
+    bool has_names_ref_count = false;
+    std::vector<OffsetSlot> header_offsets;
+    u64 asset_registry_offset_pos = 0;
+    i32 asset_registry_offset = 0;
+    bool has_asset_registry_offset = false;
+    u64 bulk_data_start_pos = 0;
+    i64 bulk_data_start_offset = -1;
+    bool has_bulk_data_start = false;
+    u64 payload_toc_pos = 0;
+    i64 payload_toc_offset = -1;
+    bool has_payload_toc = false;
+    u64 data_resource_pos = 0;
+    i32 data_resource_offset = -1;
+    bool has_data_resource = false;
+    std::vector<ExportOffsetRecord> exports;
+    bool has_trailer = false;
+    PackageTrailerLayout trailer;
+};
+
+struct ExportRewrite {
+    size_t export_index = 0;
+    std::vector<u8> bytes;
+    bool update_script_offsets = false;
+    u64 script_start_offset = 0;
+    u64 script_end_offset = 0;
+};
+
+bool inspect_real_package_layout(std::span<const u8> bytes,
+                                 RealPackageLayout& layout_out,
+                                 std::string& err_out,
+                                 const PackageReadOptions& opts = {});
+
+bool inspect_package_trailer(std::span<const u8> bytes,
+                             PackageTrailerLayout& trailer_out,
+                             std::string& err_out);
+
+bool update_package_saved_hash(std::span<u8> bytes, const RealPackageLayout& layout);
+
+bool rewrite_ue_uasset_exports(std::span<const u8> original_bytes,
+                               std::span<const ExportRewrite> edits,
+                               std::vector<u8>& out_bytes,
+                               std::string& err_out,
+                               const PackageReadOptions& opts = {});
+
+/// Append unique names to a real UE `.uasset` NameMap, shift header/export offsets, and update SavedHash.
+bool append_ue_uasset_names(std::span<const u8> original_bytes,
+                            std::span<const std::string> new_names,
+                            std::vector<u8>& out_bytes,
+                            std::vector<i32>& out_indices,
+                            std::string& err_out,
+                            const PackageReadOptions& opts = {});
+
+/// Set or insert a CustomVersion entry (e.g. `FVerySLObjectVersion` metadata) and update offsets/SavedHash.
+bool set_ue_uasset_custom_version(std::span<const u8> original_bytes,
+                                  std::string_view guid_or_name,
+                                  i32 version,
+                                  std::vector<u8>& out_bytes,
+                                  std::string& err_out,
+                                  const PackageReadOptions& opts = {});
 
 /// Backward-compatible alias for `read_ue_uasset`.
 inline bool read_ue5_uasset(std::span<const u8> bytes, PackageData& out, std::string& err_out,

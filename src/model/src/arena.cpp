@@ -163,6 +163,7 @@ Model::Model() {
     refs.emplace_back();
     types.emplace_back();
     values.emplace_back();
+    data_refs.emplace_back();
     tails.emplace_back();
     mounts.emplace_back();
     containers.emplace_back();
@@ -238,6 +239,12 @@ u32 Model::add_ref(const RefRec& r) {
 u32 Model::add_type(const TypeRec& t) {
     u32 id = static_cast<u32>(types.size());
     types.push_back(t);
+    return id;
+}
+
+u32 Model::add_data_ref(const DataRefRec& d) {
+    u32 id = static_cast<u32>(data_refs.size());
+    data_refs.push_back(d);
     return id;
 }
 
@@ -467,6 +474,31 @@ u32 Model::clone_value_from(const Model& src, u32 src_id) {
     return clone_value_from_raw(src, src_id);
 }
 
+u32 Model::clone_data_ref_from(const Model& src, u32 src_id) {
+    if (src_id == kNullId || src_id >= src.data_refs.size()) return kNullId;
+    const auto& d = src.data_refs[src_id];
+    DataRefRec nd;
+    nd.locator = d.locator ? intern_string(src.str(d.locator)) : 0;
+    nd.params = d.params ? clone_container_from(src, d.params) : 0;
+    nd.digest_algo = d.digest_algo ? intern_string(src.str(d.digest_algo)) : 0;
+    nd.digest_hex = d.digest_hex ? intern_string(src.str(d.digest_hex)) : 0;
+    nd.span = kNullId;
+    return add_data_ref(nd);
+}
+
+bool Model::eq_data_ref(u32 a, const Model& o, u32 b) const {
+    if (a == kNullId || b == kNullId) return a == b;
+    if (a >= data_refs.size() || b >= o.data_refs.size()) return false;
+    const auto& da = data_refs[a];
+    const auto& db = o.data_refs[b];
+    if (str(da.locator) != o.str(db.locator)) return false;
+    if (str(da.digest_algo) != o.str(db.digest_algo)) return false;
+    if (str(da.digest_hex) != o.str(db.digest_hex)) return false;
+    if ((da.params == 0) != (db.params == 0)) return false;
+    if (da.params && !eq_container(da.params, o, db.params)) return false;
+    return true;
+}
+
 u32 Model::clone_value_from_raw(const Model& src, u32 src_id) {
     const CloneDepthGuard depth_guard;
     // Out-of-range source ids must not index the arena: a corrupted patch used to
@@ -490,6 +522,9 @@ u32 Model::clone_value_from_raw(const Model& src, u32 src_id) {
             break;
         case ValueKind::String:
             nv.payload = intern_string(src.str(static_cast<u32>(v.payload)));
+            break;
+        case ValueKind::DataRef:
+            nv.payload = clone_data_ref_from(src, static_cast<u32>(v.payload));
             break;
         case ValueKind::Ref:
         case ValueKind::Eval:
@@ -794,6 +829,8 @@ bool Model::eq_value(u32 a, const Model& o, u32 b) const {
         }
         case ValueKind::String:
             return str(static_cast<u32>(va.payload)) == o.str(static_cast<u32>(vb.payload));
+        case ValueKind::DataRef:
+            return eq_data_ref(static_cast<u32>(va.payload), o, static_cast<u32>(vb.payload));
         case ValueKind::Ref:
         case ValueKind::Eval:
             return eq_ref(static_cast<u32>(va.payload), o, static_cast<u32>(vb.payload));

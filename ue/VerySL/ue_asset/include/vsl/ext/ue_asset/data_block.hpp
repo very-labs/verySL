@@ -20,4 +20,13 @@ bool decode_export_data(const CodecRegistry&, const PackageData&, const ExportEn
 bool rewrite_export_data(const CodecRegistry&, const PackageData&, const ExportEntry&, json::Value&,
                          const Model& native, std::string& error);
 
+/// Rewrite one export's native tail inside a real UE `.uasset` and update offsets + SavedHash.
+bool rewrite_ue_uasset_export_tail(std::span<const u8> original_bytes,
+                                   size_t export_index,
+                                   const CodecRegistry& codecs,
+                                   const Model& edited_tail,
+                                   std::vector<u8>& out_bytes,
+                                   std::string& error,
+                                   const PackageReadOptions& opts = {});
+
 }  // namespace vsl::ext::ue_asset

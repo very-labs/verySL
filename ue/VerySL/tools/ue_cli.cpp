@@ -1,7 +1,11 @@
 #include "vsl/ext/detail_schema/detail_projector.hpp"
+#include "vsl/ext/ue_asset/atomic_write.hpp"
+#include "vsl/ext/ue_asset/bootstrap_registry.hpp"
 #include "vsl/ext/ue_asset/codec_runtime.hpp"
+#include "vsl/ext/ue_asset/dirty_manifest.hpp"
 #include "vsl/ext/ue_asset/event_graph.hpp"
 #include "vsl/ext/ue_asset/package.hpp"
+#include "vsl/ext/ue_asset/payload_index.hpp"
 #include "vsl/ext/ue_asset/ue_extension.hpp"
 #include "vsl/ext/ue_asset/tagged_props.hpp"
 #include "vsl/model/diff.hpp"
@@ -37,11 +41,14 @@ bool read_bytes(const std::string& path, std::vector<vsl::u8>& out) {
     return true;
 }
 
-bool write_bytes(const std::string& path, const std::vector<vsl::u8>& data) {
-    std::ofstream ofs(path, std::ios::binary);
-    if (!ofs) return false;
-    ofs.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
-    return ofs.good();
+bool write_bytes(const std::string& path, const std::vector<vsl::u8>& data,
+                 const vsl::ext::ue_asset::AtomicWriteOptions& opts = {}) {
+    std::string err;
+    if (!vsl::ext::ue_asset::atomic_write_file(path, data, err, opts)) {
+        std::cerr << "error: " << err << "\n";
+        return false;
+    }
+    return true;
 }
 
 bool load_model_file(const std::string& path, vsl::Model& out) {
@@ -97,9 +104,12 @@ void print_usage() {
               << "  vsl-ue export <in.uasset> [--pkg </game/asset>] [--serialization-view] [--decode-props] [--bootstrap <snapshot>] [--codecs <dir>] [--fork-codecs <dir>] [--override-codecs <dir>] [--out <out.vsl|out.vslb>]\n"
               << "  vsl-ue scan <dir> [--codecs <dir>] [--fork-codecs <dir>] [--override-codecs <dir>]... [--limit N] [--ue4-ver V] [--ue5-ver V]\n"
               << "  vsl-ue inspect <in.uasset> [--export <idx|name>] [--detail <detail.vsl>] [--view <name>] [--out <out.json>]\n"
-              << "  vsl-ue patch-prop <in.uasset> --export <idx|name> --prop <Name> --type <bool|i32|u32|f32|f64> --value <Val> --out <out.uasset>\n"
-              << "  vsl-ue rebuild <in.vsl|in.vslb> [--base <orig.uasset>] --out <out.uasset>\n"
-              << "  vsl-ue patch <orig.uasset> <delta.vsld> --out <patched.uasset>\n";
+              << "  vsl-ue patch-prop <in.uasset|.umap> --export <idx|name> --prop <Name> --type <bool|i32|u32|f32|f64|str> --value <Val> --out <out.uasset|.umap> [--mark-dirty] [--dirty-manifest <path>] [--history-dir <dir> [--history-keep N]]\n"
+              << "  vsl-ue add-prop <in.uasset|.umap> --export <idx|name> --prop <Name> --type <bool|i32|u32|f32|f64|str|name|enum|obj> --value <Val> [--array-index N] [--bootstrap <snapshot> --class <ClassPath>] --out <out.uasset|.umap> [--mark-dirty] [--dirty-manifest <path>] [--history-dir <dir> [--history-keep N]]\n"
+              << "  vsl-ue rm-prop <in.uasset|.umap> --export <idx|name> --prop <Name> [--array-index N] --out <out.uasset|.umap> [--mark-dirty] [--dirty-manifest <path>] [--history-dir <dir> [--history-keep N]]\n"
+              << "  vsl-ue payload <in.uasset|.umap> [--json|--emit-ref [--verbose]] [--get <idx|id-prefix> --out <file> [--raw] [--oodle <lib>]] [--replace <idx|id-prefix> --from <file> --out <out.uasset|.umap> [--history-dir <dir> [--history-keep N]]]\n"
+              << "  vsl-ue rebuild <in.vsl|in.vslb> [--base <orig.uasset>] --out <out.uasset> [--history-dir <dir> [--history-keep N]]\n"
+              << "  vsl-ue patch <orig.uasset> <delta.vsld> --out <patched.uasset> [--history-dir <dir> [--history-keep N]]\n";
 }
 
 }  // namespace
@@ -213,6 +223,20 @@ int main(int argc, char** argv) {
     std::string prop_name;
     std::string prop_type;
     std::string prop_val;
+    std::string dirty_manifest_path;
+    std::string history_dir;
+    std::string bootstrap_class;
+    std::string payload_get;
+    std::string payload_replace;
+    std::string payload_from;
+    std::string oodle_lib;
+    size_t history_keep = 0;
+    vsl::ext::ue_asset::i32 prop_array_index = 0;
+    bool mark_dirty = false;
+    bool payload_raw = false;
+    bool payload_json = false;
+    bool payload_emit_ref = false;
+    bool payload_verbose = false;
     bool decode_props = false;
     bool serialization_view = false;
     size_t refactor_limit = 0;
@@ -233,7 +257,7 @@ int main(int argc, char** argv) {
         else if (a == "--base") { const char* v = need_val("--base"); if (!v) return 2; base_path = v; }
         else if (a == "--pkg") { const char* v = need_val("--pkg"); if (!v) return 2; pkg_path = v; }
         else if (a == "--codecs") { const char* v = need_val("--codecs"); if (!v) return 2; codec_dirs.additions.emplace_back(v); }
-        else if (a == "--bootstrap" && (cmd == "scan" || cmd == "export")) { const char* v = need_val("--bootstrap"); if (!v) return 2; bootstrap_files.engine.emplace_back(v); }
+        else if (a == "--bootstrap" && (cmd == "scan" || cmd == "export" || cmd == "add-prop")) { const char* v = need_val("--bootstrap"); if (!v) return 2; bootstrap_files.engine.emplace_back(v); }
         else if (a == "--fork-bootstrap" && (cmd == "scan" || cmd == "export")) { const char* v = need_val("--fork-bootstrap"); if (!v) return 2; bootstrap_files.fork_overrides.emplace_back(v); }
         else if (a == "--override-bootstrap" && (cmd == "scan" || cmd == "export")) { const char* v = need_val("--override-bootstrap"); if (!v) return 2; bootstrap_files.project_overrides.emplace_back(v); }
         else if (a == "--fork-codecs") { const char* v = need_val("--fork-codecs"); if (!v) return 2; codec_dirs.fork_overrides.emplace_back(v); }
@@ -244,6 +268,20 @@ int main(int argc, char** argv) {
         else if (a == "--prop") { const char* v = need_val("--prop"); if (!v) return 2; prop_name = v; }
         else if (a == "--type") { const char* v = need_val("--type"); if (!v) return 2; prop_type = v; }
         else if (a == "--value") { const char* v = need_val("--value"); if (!v) return 2; prop_val = v; }
+        else if (a == "--dirty-manifest") { const char* v = need_val("--dirty-manifest"); if (!v) return 2; dirty_manifest_path = v; }
+        else if (a == "--history-dir") { const char* v = need_val("--history-dir"); if (!v) return 2; history_dir = v; }
+        else if (a == "--history-keep") { const char* v = need_val("--history-keep"); if (!v) return 2; history_keep = static_cast<size_t>(std::strtoull(v, nullptr, 10)); }
+        else if (a == "--array-index") { const char* v = need_val("--array-index"); if (!v) return 2; prop_array_index = static_cast<vsl::ext::ue_asset::i32>(std::strtol(v, nullptr, 0)); }
+        else if (a == "--class") { const char* v = need_val("--class"); if (!v) return 2; bootstrap_class = v; }
+        else if (a == "--mark-dirty") mark_dirty = true;
+        else if (a == "--get") { const char* v = need_val("--get"); if (!v) return 2; payload_get = v; }
+        else if (a == "--replace") { const char* v = need_val("--replace"); if (!v) return 2; payload_replace = v; }
+        else if (a == "--from") { const char* v = need_val("--from"); if (!v) return 2; payload_from = v; }
+        else if (a == "--oodle") { const char* v = need_val("--oodle"); if (!v) return 2; oodle_lib = v; }
+        else if (a == "--raw") payload_raw = true;
+        else if (a == "--json") payload_json = true;
+        else if (a == "--emit-ref") payload_emit_ref = true;
+        else if (a == "--verbose") payload_verbose = true;
         else if (a == "--limit") { const char* v = need_val("--limit"); if (!v) return 2; scan_limit = static_cast<size_t>(std::strtoull(v, nullptr, 10)); }
         else if (a == "--ue4-ver") { const char* v = need_val("--ue4-ver"); if (!v) return 2; read_opts.override_ue4_version = std::atoi(v); }
         else if (a == "--ue5-ver") { const char* v = need_val("--ue5-ver"); if (!v) return 2; read_opts.override_ue5_version = std::atoi(v); }
@@ -544,6 +582,7 @@ int main(int argc, char** argv) {
         }
 
         std::vector<vsl::u8> val_bytes;
+        bool variable_len = false;
         if (prop_type == "bool") {
             vsl::u8 b = (prop_val == "true" || prop_val == "1") ? 1u : 0u;
             val_bytes.push_back(b);
@@ -559,22 +598,456 @@ int main(int argc, char** argv) {
         } else if (prop_type == "f64") {
             double v = std::strtod(prop_val.c_str(), nullptr);
             val_bytes.resize(8); std::memcpy(val_bytes.data(), &v, 8);
+        } else if (prop_type == "str") {
+            val_bytes = vsl::ext::ue_asset::encode_fstring_bytes(prop_val);
+            variable_len = true;
         } else {
-            std::cerr << "error: unsupported --type '" << prop_type << "' (use bool|i32|u32|f32|f64)\n";
+            std::cerr << "error: unsupported --type '" << prop_type << "' (use bool|i32|u32|f32|f64|str)\n";
             return 2;
         }
 
-        if (!vsl::ext::ue_asset::patch_tagged_property_in_place(
-                pkg, std::span<vsl::u8>(bytes.data() + slice_off, slice_len),
-                prop_name, val_bytes, err)) {
+        std::vector<vsl::u8> out_bytes;
+        bool saved_hash_updated = false;
+        if (variable_len) {
+            std::vector<vsl::u8> new_exp;
+            const auto exp_span = std::span<const vsl::u8>(bytes.data() + slice_off, slice_len);
+            if (!vsl::ext::ue_asset::rewrite_tagged_property(pkg, exp_span, prop_name, val_bytes, new_exp, err)) {
+                std::cerr << "error: " << err << "\n";
+                return 1;
+            }
+            vsl::ext::ue_asset::ExportRewrite edit;
+            edit.export_index = exp_idx;
+            if (exp.script_end_offset > exp.script_start_offset &&
+                exp.script_end_offset <= exp.raw_tail.size()) {
+                edit.bytes = exp.raw_tail;
+                edit.bytes.erase(edit.bytes.begin() + static_cast<std::ptrdiff_t>(exp.script_start_offset),
+                                 edit.bytes.begin() + static_cast<std::ptrdiff_t>(exp.script_end_offset));
+                edit.bytes.insert(edit.bytes.begin() + static_cast<std::ptrdiff_t>(exp.script_start_offset),
+                                  new_exp.begin(), new_exp.end());
+                edit.update_script_offsets = true;
+                edit.script_start_offset = exp.script_start_offset;
+                edit.script_end_offset = exp.script_start_offset + new_exp.size();
+            } else {
+                edit.bytes = std::move(new_exp);
+            }
+            if (!vsl::ext::ue_asset::rewrite_ue_uasset_exports(
+                    bytes, std::span<const vsl::ext::ue_asset::ExportRewrite>(&edit, 1),
+                    out_bytes, err, read_opts)) {
+                std::cerr << "error: " << err << "\n";
+                return 1;
+            }
+            vsl::ext::ue_asset::RealPackageLayout layout;
+            if (vsl::ext::ue_asset::inspect_real_package_layout(out_bytes, layout, err, read_opts)) {
+                saved_hash_updated = layout.has_saved_hash;
+            }
+        } else {
+            out_bytes = bytes;
+            if (!vsl::ext::ue_asset::patch_tagged_property_in_place(
+                    pkg, std::span<vsl::u8>(out_bytes.data() + slice_off, slice_len),
+                    prop_name, val_bytes, err)) {
+                std::cerr << "error: " << err << "\n";
+                return 1;
+            }
+            vsl::ext::ue_asset::RealPackageLayout layout;
+            if (vsl::ext::ue_asset::inspect_real_package_layout(out_bytes, layout, err, read_opts) &&
+                layout.has_saved_hash) {
+                if (!vsl::ext::ue_asset::update_package_saved_hash(out_bytes, layout)) {
+                    std::cerr << "error: failed to update SavedHash\n";
+                    return 1;
+                }
+                saved_hash_updated = true;
+            }
+        }
+
+        if (mark_dirty) {
+            const vsl::ext::ue_asset::i32 flags =
+                (pkg.summary.asset_registry_offset > 0)
+                    ? vsl::ext::ue_asset::kVerySLDirtyRescanAssetRegistry
+                    : vsl::ext::ue_asset::kVerySLDirtyResavePackage;
+            std::vector<vsl::u8> stamped;
+            if (!vsl::ext::ue_asset::set_ue_uasset_custom_version(
+                    out_bytes, vsl::ext::ue_asset::kVerySLCustomVersionGuidHex, flags,
+                    stamped, err, read_opts)) {
+                std::cerr << "error: failed to stamp VerySL CustomVersion: " << err << "\n";
+                return 1;
+            }
+            out_bytes.swap(stamped);
+        }
+
+        vsl::ext::ue_asset::PackageData check_pkg;
+        if (!vsl::ext::ue_asset::read_package(out_bytes, check_pkg, err, read_opts)) {
+            std::cerr << "error: rewritten package verification failed: " << err << "\n";
+            return 1;
+        }
+        if (pkg.summary.asset_registry_offset > 0) {
+            std::cerr << "warning: package contains AssetRegistryData; resave in editor if indexed tags changed\n";
+        }
+        vsl::ext::ue_asset::AtomicWriteOptions write_opts;
+        write_opts.history_dir = history_dir;
+        write_opts.max_history_per_asset = history_keep;
+        if (!write_bytes(out_path, out_bytes, write_opts)) {
+            return 1;
+        }
+        if (!dirty_manifest_path.empty()) {
+            vsl::ext::ue_asset::DirtyManifest manifest;
+            std::string dm_err;
+            std::ifstream dm_check(std::filesystem::path(dirty_manifest_path), std::ios::binary);
+            if (dm_check.good()) {
+                dm_check.close();
+                if (!vsl::ext::ue_asset::load_dirty_manifest(dirty_manifest_path, manifest, dm_err)) {
+                    std::cerr << "error: " << dm_err << "\n";
+                    return 1;
+                }
+            }
+            const bool has_ar = (pkg.summary.asset_registry_offset > 0);
+            vsl::ext::ue_asset::DirtyEntry entry;
+            entry.package_path = out_path;
+            entry.action = has_ar ? vsl::ext::ue_asset::DirtyAction::RescanAssetRegistry
+                                  : vsl::ext::ue_asset::DirtyAction::ResavePackage;
+            entry.reason = "patch-prop " + exp.object_name + "." + prop_name;
+            entry.saved_hash_hex = check_pkg.summary.saved_hash_hex;
+            vsl::ext::ue_asset::upsert_dirty_entry(manifest, std::move(entry));
+            if (!vsl::ext::ue_asset::save_dirty_manifest(dirty_manifest_path, manifest, dm_err)) {
+                std::cerr << "error: " << dm_err << "\n";
+                return 1;
+            }
+        }
+        std::cout << "Patched " << exp.object_name << "." << prop_name
+                  << " (" << out_bytes.size() << " bytes"
+                  << (saved_hash_updated ? ", SavedHash updated" : "") << ")\n";
+        return 0;
+    }
+
+    if ((cmd == "add-prop" || cmd == "rm-prop") && pos.size() == 1 && !prop_name.empty() && !out_path.empty()) {
+        if (cmd == "add-prop" && (prop_type.empty() || prop_val.empty())) {
+            std::cerr << "error: add-prop requires --type and --value\n";
+            return 2;
+        }
+        std::vector<vsl::u8> bytes;
+        if (!read_bytes(pos[0], bytes)) {
+            std::cerr << "error: cannot read " << pos[0] << "\n";
+            return 1;
+        }
+        std::string err;
+        vsl::ext::ue_asset::PackageData pkg;
+        if (!vsl::ext::ue_asset::read_package(bytes, pkg, err, read_opts)) {
             std::cerr << "error: " << err << "\n";
             return 1;
         }
-        if (!write_bytes(out_path, bytes)) {
-            std::cerr << "error: cannot write " << out_path << "\n";
+        size_t exp_idx = 0;
+        if (!export_sel.empty()) {
+            char* end = nullptr;
+            unsigned long idx = std::strtoul(export_sel.c_str(), &end, 10);
+            if (end && *end == '\0' && idx < pkg.exports.size()) {
+                exp_idx = static_cast<size_t>(idx);
+            } else {
+                bool found = false;
+                for (size_t i = 0; i < pkg.exports.size(); ++i) {
+                    if (pkg.exports[i].object_name == export_sel) { exp_idx = i; found = true; break; }
+                }
+                if (!found) {
+                    std::cerr << "error: export '" << export_sel << "' not found\n";
+                    return 1;
+                }
+            }
+        }
+        if (exp_idx >= pkg.exports.size()) {
+            std::cerr << "error: export index out of range\n";
             return 1;
         }
-        std::cout << "Patched " << exp.object_name << "." << prop_name << " in-place (" << bytes.size() << " bytes unchanged)\n";
+
+        std::vector<vsl::u8> working = bytes;
+        std::vector<vsl::u8> new_exp;
+        if (cmd == "add-prop") {
+            vsl::ext::ue_asset::PropertyWriteSpec spec;
+            spec.name = prop_name;
+            spec.array_index = prop_array_index;
+            std::string type_name;
+            if (prop_type == "bool") {
+                type_name = "BoolProperty";
+                spec.bool_val = (prop_val == "true" || prop_val == "1");
+            } else if (prop_type == "i32") {
+                type_name = "IntProperty";
+                std::int32_t v = static_cast<std::int32_t>(std::strtol(prop_val.c_str(), nullptr, 0));
+                spec.payload.resize(4); std::memcpy(spec.payload.data(), &v, 4);
+            } else if (prop_type == "u32") {
+                type_name = "UInt32Property";
+                vsl::u32 v = static_cast<vsl::u32>(std::strtoul(prop_val.c_str(), nullptr, 0));
+                spec.payload.resize(4); std::memcpy(spec.payload.data(), &v, 4);
+            } else if (prop_type == "f32") {
+                type_name = "FloatProperty";
+                float v = std::strtof(prop_val.c_str(), nullptr);
+                spec.payload.resize(4); std::memcpy(spec.payload.data(), &v, 4);
+            } else if (prop_type == "f64") {
+                type_name = "DoubleProperty";
+                double v = std::strtod(prop_val.c_str(), nullptr);
+                spec.payload.resize(8); std::memcpy(spec.payload.data(), &v, 8);
+            } else if (prop_type == "str") {
+                type_name = "StrProperty";
+                spec.payload = vsl::ext::ue_asset::encode_fstring_bytes(prop_val);
+            } else if (prop_type == "name") {
+                type_name = "NameProperty";
+            } else if (prop_type == "enum") {
+                type_name = "EnumProperty";
+            } else if (prop_type == "obj") {
+                type_name = "ObjectProperty";
+                spec.payload = vsl::ext::ue_asset::encode_object_property_bytes(
+                    static_cast<vsl::ext::ue_asset::i32>(std::strtol(prop_val.c_str(), nullptr, 0)));
+            } else {
+                std::cerr << "error: unsupported --type '" << prop_type << "'\n";
+                return 2;
+            }
+            spec.type_nodes = {{type_name, 0}};
+
+            std::vector<std::string> req_names;
+            vsl::ext::ue_asset::collect_required_names(spec, req_names);
+            if (prop_type == "name" || prop_type == "enum") {
+                req_names.push_back(prop_val);
+            }
+            std::vector<vsl::ext::ue_asset::i32> name_indices;
+            if (!vsl::ext::ue_asset::append_ue_uasset_names(working, req_names, working, name_indices, err, read_opts)) {
+                std::cerr << "error: failed to append NameMap entries: " << err << "\n";
+                return 1;
+            }
+            if (!vsl::ext::ue_asset::read_package(working, pkg, err, read_opts)) {
+                std::cerr << "error: " << err << "\n";
+                return 1;
+            }
+            if (prop_type == "name") {
+                if (!vsl::ext::ue_asset::encode_fname_bytes(pkg, prop_val, spec.payload, err)) {
+                    std::cerr << "error: " << err << "\n";
+                    return 1;
+                }
+            } else if (prop_type == "enum") {
+                if (!vsl::ext::ue_asset::encode_enum_property_bytes(pkg, prop_val, spec.payload, err)) {
+                    std::cerr << "error: " << err << "\n";
+                    return 1;
+                }
+            }
+            const auto& exp = pkg.exports[exp_idx];
+            size_t slice_off = static_cast<size_t>(exp.serial_offset);
+            size_t slice_len = exp.raw_tail.size();
+            if (exp.script_end_offset > exp.script_start_offset &&
+                exp.script_end_offset <= exp.raw_tail.size()) {
+                slice_off += static_cast<size_t>(exp.script_start_offset);
+                slice_len = static_cast<size_t>(exp.script_end_offset - exp.script_start_offset);
+            }
+            const auto exp_span = std::span<const vsl::u8>(working.data() + slice_off, slice_len);
+            if (!bootstrap_files.engine.empty() && !bootstrap_class.empty()) {
+                vsl::ext::ue_asset::BootstrapRegistry reg;
+                if (!reg.load_files(bootstrap_files, err) ||
+                    !vsl::ext::ue_asset::add_or_replace_tagged_property_with_bootstrap(
+                        pkg, reg, bootstrap_class, exp_span, std::move(spec), new_exp, err)) {
+                    std::cerr << "error: " << err << "\n";
+                    return 1;
+                }
+            } else if (!vsl::ext::ue_asset::add_or_replace_tagged_property(
+                           pkg, exp_span, spec, new_exp, err)) {
+                std::cerr << "error: " << err << "\n";
+                return 1;
+            }
+        } else {
+            const auto& exp = pkg.exports[exp_idx];
+            size_t slice_off = static_cast<size_t>(exp.serial_offset);
+            size_t slice_len = exp.raw_tail.size();
+            if (exp.script_end_offset > exp.script_start_offset &&
+                exp.script_end_offset <= exp.raw_tail.size()) {
+                slice_off += static_cast<size_t>(exp.script_start_offset);
+                slice_len = static_cast<size_t>(exp.script_end_offset - exp.script_start_offset);
+            }
+            const auto exp_span = std::span<const vsl::u8>(working.data() + slice_off, slice_len);
+            if (!vsl::ext::ue_asset::remove_tagged_property(
+                    pkg, exp_span, prop_name, new_exp, err, prop_array_index)) {
+                std::cerr << "error: " << err << "\n";
+                return 1;
+            }
+        }
+
+        const auto& exp = pkg.exports[exp_idx];
+        vsl::ext::ue_asset::ExportRewrite edit;
+        edit.export_index = exp_idx;
+        if (exp.script_end_offset > exp.script_start_offset &&
+            exp.script_end_offset <= exp.raw_tail.size()) {
+            edit.bytes = exp.raw_tail;
+            edit.bytes.erase(edit.bytes.begin() + static_cast<std::ptrdiff_t>(exp.script_start_offset),
+                             edit.bytes.begin() + static_cast<std::ptrdiff_t>(exp.script_end_offset));
+            edit.bytes.insert(edit.bytes.begin() + static_cast<std::ptrdiff_t>(exp.script_start_offset),
+                              new_exp.begin(), new_exp.end());
+            edit.update_script_offsets = true;
+            edit.script_start_offset = exp.script_start_offset;
+            edit.script_end_offset = exp.script_start_offset + new_exp.size();
+        } else {
+            edit.bytes = std::move(new_exp);
+        }
+        std::vector<vsl::u8> out_bytes;
+        if (!vsl::ext::ue_asset::rewrite_ue_uasset_exports(
+                working, std::span<const vsl::ext::ue_asset::ExportRewrite>(&edit, 1),
+                out_bytes, err, read_opts)) {
+            std::cerr << "error: " << err << "\n";
+            return 1;
+        }
+        if (mark_dirty) {
+            const vsl::ext::ue_asset::i32 flags =
+                (pkg.summary.asset_registry_offset > 0)
+                    ? vsl::ext::ue_asset::kVerySLDirtyRescanAssetRegistry
+                    : vsl::ext::ue_asset::kVerySLDirtyResavePackage;
+            std::vector<vsl::u8> stamped;
+            if (!vsl::ext::ue_asset::set_ue_uasset_custom_version(
+                    out_bytes, vsl::ext::ue_asset::kVerySLCustomVersionGuidHex, flags,
+                    stamped, err, read_opts)) {
+                std::cerr << "error: failed to stamp VerySL CustomVersion: " << err << "\n";
+                return 1;
+            }
+            out_bytes.swap(stamped);
+        }
+        vsl::ext::ue_asset::PackageData check_pkg;
+        if (!vsl::ext::ue_asset::read_package(out_bytes, check_pkg, err, read_opts)) {
+            std::cerr << "error: rewritten package verification failed: " << err << "\n";
+            return 1;
+        }
+        vsl::ext::ue_asset::AtomicWriteOptions write_opts;
+        write_opts.history_dir = history_dir;
+        write_opts.max_history_per_asset = history_keep;
+        if (!write_bytes(out_path, out_bytes, write_opts)) return 1;
+        if (!dirty_manifest_path.empty()) {
+            vsl::ext::ue_asset::DirtyManifest manifest;
+            std::string dm_err;
+            std::ifstream dm_check(std::filesystem::path(dirty_manifest_path), std::ios::binary);
+            if (dm_check.good()) {
+                dm_check.close();
+                if (!vsl::ext::ue_asset::load_dirty_manifest(dirty_manifest_path, manifest, dm_err)) {
+                    std::cerr << "error: " << dm_err << "\n";
+                    return 1;
+                }
+            }
+            const bool has_ar = (pkg.summary.asset_registry_offset > 0);
+            vsl::ext::ue_asset::DirtyEntry entry;
+            entry.package_path = out_path;
+            entry.action = has_ar ? vsl::ext::ue_asset::DirtyAction::RescanAssetRegistry
+                                  : vsl::ext::ue_asset::DirtyAction::ResavePackage;
+            entry.reason = cmd + " " + exp.object_name + "." + prop_name;
+            entry.saved_hash_hex = check_pkg.summary.saved_hash_hex;
+            vsl::ext::ue_asset::upsert_dirty_entry(manifest, std::move(entry));
+            if (!vsl::ext::ue_asset::save_dirty_manifest(dirty_manifest_path, manifest, dm_err)) {
+                std::cerr << "error: " << dm_err << "\n";
+                return 1;
+            }
+        }
+        std::cout << (cmd == "add-prop" ? "Added " : "Removed ")
+                  << exp.object_name << "." << prop_name
+                  << " (" << out_bytes.size() << " bytes)\n";
+        return 0;
+    }
+
+    if (cmd == "payload" && pos.size() == 1) {
+        std::string err;
+        if (!payload_replace.empty()) {
+            if (payload_from.empty() || out_path.empty()) {
+                std::cerr << "error: payload --replace requires --from <file> and --out <out.uasset|.umap>\n";
+                return 2;
+            }
+            std::vector<vsl::u8> orig_bytes, new_raw, out_bytes;
+            if (!read_bytes(pos[0], orig_bytes)) {
+                std::cerr << "error: cannot read " << pos[0] << "\n";
+                return 1;
+            }
+            if (!read_bytes(payload_from, new_raw)) {
+                std::cerr << "error: cannot read " << payload_from << "\n";
+                return 1;
+            }
+            const std::string needle =
+                (payload_replace.front() == '#' ||
+                 payload_replace.find_first_not_of("0123456789") != std::string::npos)
+                    ? payload_replace
+                    : ("#" + payload_replace);
+            std::string new_id;
+            if (!vsl::ext::ue_asset::replace_trailer_payload(
+                    orig_bytes, needle, new_raw, out_bytes, new_id, err, read_opts)) {
+                std::cerr << "error: " << err << "\n";
+                return 1;
+            }
+            vsl::ext::ue_asset::AtomicWriteOptions write_opts;
+            write_opts.history_dir = history_dir;
+            write_opts.max_history_per_asset = history_keep;
+            if (!write_bytes(out_path, out_bytes, write_opts)) return 1;
+            std::cout << "Replaced payload -> @" << new_id.substr(0, std::min<size_t>(new_id.size(), 16))
+                      << " (" << out_bytes.size() << " bytes)\n";
+            return 0;
+        }
+        vsl::ext::ue_asset::AssetPayloadIndex index;
+        if (!vsl::ext::ue_asset::build_payload_index_from_file(pos[0], index, err)) {
+            std::cerr << "error: " << err << "\n";
+            return 1;
+        }
+        if (!payload_get.empty()) {
+            if (out_path.empty()) {
+                std::cerr << "error: payload --get requires --out <file>\n";
+                return 2;
+            }
+            vsl::ext::ue_asset::ResolvedPayload resolved;
+            const std::string needle = (payload_get.front() == '#' || payload_get.find_first_not_of("0123456789") != std::string::npos)
+                                           ? payload_get
+                                           : ("#" + payload_get);
+            if (!vsl::ext::ue_asset::resolve_payload(index, needle, resolved, err)) {
+                std::cerr << "error: " << err << "\n";
+                return 1;
+            }
+            vsl::ext::ue_asset::DataRefExtensionRegistry reg;
+            if (!payload_raw && !oodle_lib.empty()) {
+                if (!reg.load_oodle_library(oodle_lib, err)) {
+                    std::cerr << "error: " << err << "\n";
+                    return 1;
+                }
+            }
+            std::vector<vsl::u8> data;
+            if (!vsl::ext::ue_asset::read_payload_bytes(pos[0], resolved, payload_raw, data, err, &reg)) {
+                std::cerr << "error: " << err << "\n";
+                return 1;
+            }
+            if (!payload_raw && !reg.verify_digest(data, "iohash", resolved.id_hex, err)) {
+                std::cerr << "error: payload integrity check failed: " << err << "\n";
+                return 1;
+            }
+            vsl::ext::ue_asset::AtomicWriteOptions write_opts;
+            write_opts.history_dir = history_dir;
+            write_opts.max_history_per_asset = history_keep;
+            if (!write_bytes(out_path, data, write_opts)) return 1;
+            std::cout << "Extracted " << resolved.id_hex << " (" << data.size() << " bytes)\n";
+            return 0;
+        }
+        if (payload_json) {
+            std::cout << "{\"file\":\"" << pos[0] << "\",\"savedHash\":\"" << index.saved_hash_hex
+                      << "\",\"trailerOffset\":" << index.trailer.trailer_offset
+                      << ",\"trailerVersion\":" << index.trailer.version
+                      << ",\"payloads\":[";
+        }
+        for (size_t i = 0; i < index.trailer.payloads.size(); ++i) {
+            vsl::ext::ue_asset::ResolvedPayload r;
+            std::string rerr;
+            vsl::ext::ue_asset::resolve_payload(index, "#" + std::to_string(i), r, rerr);
+            std::string herr;
+            vsl::ext::ue_asset::read_payload_header(pos[0], r, herr);
+            if (payload_emit_ref) {
+                std::cout << vsl::ext::ue_asset::format_data_ref(r, payload_verbose) << "\n";
+            } else if (payload_json) {
+                if (i > 0) std::cout << ",";
+                std::cout << "{\"index\":" << i
+                          << ",\"id\":\"" << r.id_hex << "\""
+                          << ",\"access\":\"" << vsl::ext::ue_asset::access_mode_name(r.access_mode) << "\""
+                          << ",\"codec\":\"" << vsl::ext::ue_asset::compression_method_name(r.compression) << "\""
+                          << ",\"offset\":" << r.file_offset
+                          << ",\"compressedSize\":" << r.compressed_size
+                          << ",\"rawSize\":" << r.raw_size << "}";
+            } else {
+                std::cout << "[" << i << "] " << r.id_hex
+                          << " access=" << vsl::ext::ue_asset::access_mode_name(r.access_mode)
+                          << " codec=" << vsl::ext::ue_asset::compression_method_name(r.compression)
+                          << " offset=" << r.file_offset
+                          << " comp=" << r.compressed_size
+                          << " raw=" << r.raw_size << "\n";
+            }
+        }
+        if (payload_json) std::cout << "]}\n";
         return 0;
     }
 
@@ -628,7 +1101,10 @@ int main(int argc, char** argv) {
             std::cerr << "error: " << err << "\n";
             return 1;
         }
-        if (!write_bytes(out_path, vsl::ext::ue_asset::write_package(rebuilt))) return 1;
+        vsl::ext::ue_asset::AtomicWriteOptions write_opts;
+        write_opts.history_dir = history_dir;
+        write_opts.max_history_per_asset = history_keep;
+        if (!write_bytes(out_path, vsl::ext::ue_asset::write_package(rebuilt), write_opts)) return 1;
         return 0;
     }
 
@@ -653,7 +1129,10 @@ int main(int argc, char** argv) {
             std::cerr << "error: " << err << "\n";
             return 1;
         }
-        if (!write_bytes(out_path, vsl::ext::ue_asset::write_package(patched_pkg))) return 1;
+        vsl::ext::ue_asset::AtomicWriteOptions write_opts;
+        write_opts.history_dir = history_dir;
+        write_opts.max_history_per_asset = history_keep;
+        if (!write_bytes(out_path, vsl::ext::ue_asset::write_package(patched_pkg), write_opts)) return 1;
         return 0;
     }
 
@@ -688,7 +1167,7 @@ int main(int argc, char** argv) {
         for (auto it = fs::recursive_directory_iterator(pos[0], fs::directory_options::skip_permission_denied, ec);
              !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
             if (!it->is_regular_file(ec)) continue;
-            if (it->path().extension() != ".uasset") continue;
+            if (it->path().extension() != ".uasset" && it->path().extension() != ".umap") continue;
             paths.push_back(it->path().string());
         }
         std::sort(paths.begin(), paths.end());
