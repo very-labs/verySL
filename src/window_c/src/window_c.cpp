@@ -162,10 +162,10 @@ VslLiveStatus vsl_window_decoder_feed(VslWindowDecoder* h, VslLiveBytes b, size_
         require(h && consumed);
         *consumed = 0;
         auto input = bytes(b);
-        auto page = std::make_unique<VslWindowPage>();
         auto next = h->value.feed(input);
         *consumed = b.size - input.size();
         if (next) {
+            auto page = std::make_unique<VslWindowPage>();
             page->value = std::move(*next);
             *out = page.release();
         }

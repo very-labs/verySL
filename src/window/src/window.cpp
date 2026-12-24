@@ -201,8 +201,11 @@ Status Window::merge(const Page& p) {
                     auto& dst = row->second;
                     if (dst.reference || p.offset != dst.text.size()) return Status::Conflict;
                     auto old = cost(dst);
-                    if (r.text.size() > limits_.bytes - dst.text.size()) evict(p.coverage);
-                    else {
+                    auto fixed = old - dst.text.capacity();
+                    if (fixed > limits_.bytes || dst.text.size() > limits_.bytes - fixed ||
+                        r.text.size() > limits_.bytes - fixed - dst.text.size()) {
+                        evict(p.coverage);
+                    } else {
                         dst.text.append(r.text);
                         dst.revision = p.revision;
                         bytes_ = bytes_ - old + cost(dst);
