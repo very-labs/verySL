@@ -1,7 +1,17 @@
 # UE 集成
 
+## 目录结构
+
+| 目录 / 文件 | 职责 | UE 是否编译 |
+|---|---|---|
+| `VerySL.uplugin` / `Source/VerySLEditor/` | UE 编辑器插件与 Commandlet | 是 |
+| `tools/hooks/` | UBT `PostBuildSteps` 调用的构建钩子 | 否（构建后按需调用） |
+| `tools/scripts/` | Bootstrap 导出、打包与校验脚本 | 否 |
+| `tools/cli/` | 离线命令行工具 `vsl-ue`（CMake 构建） | 否 |
+| `tools/tests/` | Python 工具单元测试 | 否 |
+| `ue_asset/` | 引擎无关的 UE 资产离线解析/改写 C++ 库（[README](ue_asset/README.md)） | 否 |
+
 - 将当前 `VerySL` 目录放到工程的 `Plugins/` 下，由 Unreal Build Tool 构建编辑器插件。
-- [tools](tools) 存放离线工具和集成测试。[ue_asset](ue_asset/README.md) 包含领域扩展、配置和资产读取测试。
 
 ## 项目依赖查询
 
@@ -160,8 +170,8 @@ cmake -S . -B build -DVSL_BUILD_EXTENSIONS=ON -DPython3_EXECUTABLE="$(command -v
 cmake --build build --target vsl-ue
 bundle=build/bootstrap
 tool=build/extensions/ue_asset/vsl-ue
-python3 ue/VerySL/tools/export_bootstrap.py "$UE_CMD" "$PROJECT" "$bundle" --stable --probe-k2
-python3 ue/VerySL/tools/export_bootstrap.py "$UE_CMD" "$PROJECT" "$bundle" --stable --probe-k2 \
+python3 ue/VerySL/tools/scripts/export_bootstrap.py "$UE_CMD" "$PROJECT" "$bundle" --stable --probe-k2
+python3 ue/VerySL/tools/scripts/export_bootstrap.py "$UE_CMD" "$PROJECT" "$bundle" --stable --probe-k2 \
   --mode incremental --modules BlueprintGraph,UMG
 "$tool" bootstrap "$bundle" --module BlueprintGraph > build/k2.tsv
 "$tool" bootstrap "$bundle" --pins /Script/BlueprintGraph.K2Node_ExecutionSequence --outputs 4
@@ -178,7 +188,7 @@ python3 ue/VerySL/tools/export_bootstrap.py "$UE_CMD" "$PROJECT" "$bundle" --sta
 - `vsl-ue bootstrap "$bundle" --module BlueprintGraph --templates > templates.tsv` 按类、图和动作排序，保留引脚原序。`Fixed` 表示固定引脚，`Initial` 仅记录刚放置时的形态，不能据此补全实例。字段内反斜杠、制表符、回车和换行分别写为 `\\`、`\t`、`\r` 和 `\n`。升级前后用 `diff -u old.tsv new.tsv` 检查模板消失、类型变更及默认值漂移。去掉 `--templates` 可单独检查规则命中和未采集原因。
 - 复制整个目录供离线使用。`manifest.vsl` v2 通过 `Blake3` 字段和 `modules/<模块或_shared>/<BLAKE3>.vsl` 文件名校验 32 字节摘要。旧版清单请在新目录全量重建。读取时核验大小、摘要、引擎和平台，未列出的分片不参与加载。单写者发布，确认无旧读者后加 `--gc` 清理过期生成文件。
 - `GameplayTagsSettings.ConfigFileName` 在启动时写入工程本机路径，导出保留字段声明，跳过该默认值。其他模块也可能自行写入本机信息，分发前检查实际导出内容。旧包更新后如需分发，另建空目录全量导出，避免带入未引用的旧分片。
-- 已有未格式化的 v4 命令导出时，直接运行 `python3 ue/VerySL/tools/bootstrap_bundle.py build/reflection.vsl "$bundle" --require-complete`。去掉严格选项可生成包含 `Missing` 的部分包。不要将筛选后的输入作为无筛选增量提交。
+- 已有未格式化的 v4 命令导出时，直接运行 `python3 ue/VerySL/tools/scripts/bootstrap_bundle.py build/reflection.vsl "$bundle" --require-complete`。去掉严格选项可生成包含 `Missing` 的部分包。不要将筛选后的输入作为无筛选增量提交。
 
 ### 手写 override
 
@@ -205,7 +215,7 @@ cmake --build build --target vsl
 "$UE_CMD" "$PROJECT" -run=VerySLBootstrap -unattended -NullRHI -NoP4 \
     -Modules=CoreUObject+Engine+UMG -Out="$PWD/build/reflection.vsl"
 build/vsl check --profile ue/VerySL/ue_asset/profiles/built-in/bootstrap/ue_reflection.vsl build/reflection.vsl
-python3 ue/VerySL/tools/test_bootstrap.py "$UE_CMD" "$PROJECT" build/vsl
+python3 ue/VerySL/tools/tests/test_bootstrap.py "$UE_CMD" "$PROJECT" build/vsl
 ```
 
 省略 `-Modules` 导出当前进程已加载的 `/Script/` 包。指定的模块必须有已加载的反射类型，缺失时返回失败并保留旧快照。筛选不会自动补齐外部引用。输出建议使用绝对路径。
@@ -232,7 +242,7 @@ python3 ue/VerySL/tools/test_bootstrap.py "$UE_CMD" "$PROJECT" build/vsl
 部分构造函数生成随机标识。用两个独立进程按相同设置导出原始快照，格式化之前运行以下命令。
 
 ```sh
-python3 ue/VerySL/tools/stable_defaults.py first.vsl second.vsl stable.vsl
+python3 ue/VerySL/tools/scripts/stable_defaults.py first.vsl second.vsl stable.vsl
 ```
 
 工具保留两次一致的值，对 `Defaults` 和 `StructDefaults` 中发生变化的字段用 `Unstable = true` 替换 `Value`，离线补值应跳过这些字段。两次相同无法保证跨环境稳定。类型、对象、字段顺序或领域表不同会报错。
@@ -322,7 +332,7 @@ build/vsl check --profile ue/VerySL/ue_asset/profiles/built-in/nodes/event_graph
 ```sh
 "$UE_CMD" "$PROJECT" -run=VerySLGraphReference -unattended -NullRHI -NoP4 \
     -Asset="$OBJECT_PATH" -Out="$PWD/build/reference.json"
-python3 ue/VerySL/tools/check_event_graph.py build/reference.json build/events.vsl
+python3 ue/VerySL/tools/scripts/check_event_graph.py build/reference.json build/events.vsl
 ```
 
 ### C++ 扩展入口

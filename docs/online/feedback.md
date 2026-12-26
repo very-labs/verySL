@@ -4,7 +4,7 @@
 
 ## 接入
 
-同时启用 `VSL_BUILD_LIVE_C=ON` 和 `VSL_BUILD_PREDICTION=ON`，链接 `verySL::vsl_prediction_c` 并包含 `<vsl/vsl_prediction_c.h>`。只有从文本构造基础模型的应用才需要额外链接 `verySL::vsl_c`。完整 C11 调用见 [test_prediction_c.c](../tests/c/test_prediction_c.c)。
+同时启用 `VSL_BUILD_LIVE_C=ON` 和 `VSL_BUILD_PREDICTION=ON`，链接 `verySL::vsl_prediction_c` 并包含 `<vsl/vsl_prediction_c.h>`。只有从文本构造基础模型的应用才需要额外链接 `verySL::vsl_c`。完整 C11 调用见 [test_prediction_c.c](../../tests/c/test_prediction_c.c)。
 
 1. 创建 `VslPredictions`，接收初始检查点。从 `vsl_live_replica_ack` 取得 `stream`、`expected_epoch` 和 `expected_revision`，配上非零的 `request_id`。提交时三个基线字段必须与本地副本完全一致。宿主将同一份身份和操作一起交给权威写者。
 2. 调用 `vsl_predictions_predict` 提交一次按稳定实例 ID 和字段名的绝对赋值。支持整数、浮点数和字符串，类型须与权威值一致。`vsl_predictions_get` 读取最后一条仍生效的匹配预测，`vsl_live_replica_get` 始终读取权威值。列表、外部任务和追加操作不在预测范围内。

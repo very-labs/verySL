@@ -1,6 +1,6 @@
 # 日志故障验证
 
-使用[故障测试](../tests/cpp/test_journal_faults.cpp)和[持久化测试](../tests/cpp/test_persistent.cpp)交叉验证[恢复契约](persistence.md)。从启用存储和测试的构建目录执行 `ctest -V -R 'vsl_(journal_faults|persistent)'`，可查看各场景的恢复耗时。
+使用[故障测试](../../tests/cpp/test_journal_faults.cpp)和[持久化测试](../../tests/cpp/test_persistent.cpp)交叉验证[恢复契约](persistence.md)。从启用存储和测试的构建目录执行 `ctest -V -R 'vsl_(journal_faults|persistent)'`，可查看各场景的恢复耗时。
 
 父进程先用普通 Live 发布者生成参照状态，再为每个场景创建独立数据库。子进程到达指定位置后立即退出，跳过析构。父进程要求退出码为 73，信号终止、运行时错误和错过注入点都会导致测试失败。重开后核对完整 Ack、处理水位、正文、保留记录及重放数量，并继续追赶权威状态。
 

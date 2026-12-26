@@ -98,7 +98,7 @@ auto body = reader.text();
 
 ## 复杂度与验证
 
-权威端使用顺序树与 ID 索引，按键定位和翻页 `O(log N + K)`，末尾读取 `O(K)`，另加返回正文复制量。ID 索引保留已删除 ID 防止复用，权威内存随累计身份数、当前正文和补发预算增长。窗口端有序行及 ID 树、已知区间和局部内容随驻留范围增长。行查找 `O(log W)`，区间数组插删最坏 `O(R)`，其中 W 为驻留条数，R 为不连续区间数。单次请求的峰值还包括返回页，宿主需要限制单页数量和内容体积。
+权威端使用顺序树与 ID 索引，按键定位和翻页 `O(log N + K)`，末尾读取 `O(K)`，另加返回正文复制量。`Timeline::erase` 刻意保留已删除 ID 索引以防止旧 ID 被复用（确保历史游标与补发语义单调一致），因此权威内存随累计身份数、当前正文和补发预算增长。需要与 `vsl::live::SyncPolicy` 协同水位线时，可按需包含 [`policy_bridge.hpp`](../../src/window/include/vsl/window/policy_bridge.hpp)（零额外链接依赖），通过 `watermark_of` / `check_watermark` 将 `Subscription`、`Page` 或 `Cursor` 映射到 `vsl::live::StateWatermark`。窗口端有序行及 ID 树、已知区间和局部内容随驻留范围增长。行查找 `O(log W)`，区间数组插删最坏 `O(R)`，其中 W 为驻留条数，R 为不连续区间数。单次请求的峰值还包括返回页，宿主需要限制单页数量和内容体积。
 
 ```sh
 cmake -S . -B build/agent-window -DVSL_BUILD_TESTS=ON -DVSL_BUILD_WINDOW=ON -DCMAKE_BUILD_TYPE=Release

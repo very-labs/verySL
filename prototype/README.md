@@ -22,7 +22,7 @@ python3 prototype/vsl.py diff  A.vsl B.vsl
 ## 测试
 
 ```bash
-python3 -m unittest discover -s prototype -v
+python3 -m unittest discover -s prototype/tests -v
 ```
 
 测试分六组：

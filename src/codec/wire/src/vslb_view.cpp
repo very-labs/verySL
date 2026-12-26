@@ -501,11 +501,22 @@ std::string_view VslbView::entry_name(u32 entry_id) const {
 }
 
 bool VslbView::entry_has_local_name(u32 entry_id) const {
-    const u32 ref = entry_head_ref(entry_id);
+    return ref_is_single_name(entry_head_ref(entry_id), RefScope::None);
+}
+
+bool VslbView::ref_is_single_name(u32 ref, RefScope scope) const {
     if (!ref || ref > ref_count_) return false;
     const size_t off = 4 + static_cast<size_t>(ref - 1) * 16;
-    return off + 16 <= refs_sec_.size() && read_u32(refs_sec_, off) == static_cast<u32>(RefScope::None) &&
-           read_u32(refs_sec_, off + 8) == 1 && !ref_leaf_name(ref).empty();
+    if (off + 16 > refs_sec_.size() || read_u32(refs_sec_, off) != static_cast<u32>(scope) ||
+        read_u32(refs_sec_, off + 8) != 1) return false;
+    const u32 poff = read_u32(refs_sec_, off + 4);
+    const size_t chld_at = 4 + static_cast<size_t>(poff) * 4;
+    if (chld_at + 4 > chld_sec_.size()) return false;
+    const u32 pid = read_u32(chld_sec_, chld_at);
+    if (pid == kNullId || pid > part_count_) return false;
+    const size_t po = parts_base_ + 4 + static_cast<size_t>(pid - 1) * 16;
+    if (po + 16 > refs_sec_.size()) return false;
+    return read_u32(refs_sec_, po + 8) == kNoOrdinal && !string_at(read_u32(refs_sec_, po + 4)).empty();
 }
 
 std::string_view VslbView::entry_type_name(u32 entry_id) const {

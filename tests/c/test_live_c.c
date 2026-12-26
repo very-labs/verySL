@@ -8,6 +8,25 @@
 #define OK(x) CHECK((x) == VSL_LIVE_OK)
 #define STR(s) ((VslLiveString){(s),sizeof(s)-1})
 
+typedef struct ObservedStats {
+    uint32_t calls;
+    uint32_t last_op;
+    uint64_t last_id;
+    uint64_t last_offset;
+    uint64_t last_rev;
+    size_t last_text_size;
+} ObservedStats;
+
+static void record_change(void* ctx, const VslLiveChange* ch, const VslLiveAck* ack) {
+    ObservedStats* st = (ObservedStats*)ctx;
+    st->calls += 1;
+    st->last_op = ch->op;
+    st->last_id = ch->id;
+    st->last_offset = ch->offset;
+    st->last_rev = ack->revision;
+    st->last_text_size = ch->text.size;
+}
+
 static VslLiveBytes borrowed(const VslLivePacket* p) {
     VslLiveBytes bytes;
     OK(vsl_live_packet_bytes(p,&bytes));
@@ -193,6 +212,49 @@ int main(void) {
     char part[3];
     OK(vsl_live_replica_read_text(late,1,STR("content"),65535,part,sizeof part,&n));
     CHECK(n==3 && !memcmp(part,"x\0x",3));
+    /* Observed receive: fires ONLY on VSL_LIVE_APPLIED, never on DUPLICATE. */
+    {
+        uint64_t oh = 0;
+        VslLiveSchema* os = make_schema(&oh);
+        VslLivePublisher* opub = NULL;
+        VslLiveReplica* orep = NULL;
+        VslLiveChanges* och = NULL;
+        VslLivePacket* opkt = NULL;
+        VslLiveReceiveResult ores = {0};
+        ObservedStats st = {0};
+        OK(vsl_live_publisher_create(os, 99, 1, NULL, &opub));
+        OK(vsl_live_replica_create(os, 99, &orep));
+        OK(vsl_live_changes_create(&och));
+        VslLiveInstance inst = {10, STR("Task")};
+        OK(vsl_live_changes_splice(och, STR("items"), 0, 0, &inst, 1));
+        OK(vsl_live_changes_set(och, 10, STR("content"), (VslLiveScalar){VSL_LIVE_STRING,0,0,STR("hi")}));
+        OK(vsl_live_publisher_publish(opub, och, 1, &opkt));
+        vsl_live_packet_destroy(opkt);
+        /* Initialize replica epoch via checkpoint first. */
+        OK(vsl_live_publisher_checkpoint(opub, &opkt));
+        OK(vsl_live_replica_receive_observed(orep, borrowed(opkt), &oh, &ores, record_change, &st));
+        CHECK(ores.delivery == VSL_LIVE_APPLIED && st.calls == 2 && st.last_rev == 1);
+        /* Re-delivering exact same checkpoint must be DUPLICATE and invoke observer 0 times. */
+        OK(vsl_live_replica_receive_observed(orep, borrowed(opkt), &oh, &ores, record_change, &st));
+        CHECK(ores.delivery == VSL_LIVE_DUPLICATE && st.calls == 2);
+        vsl_live_packet_destroy(opkt);
+        /* Single append on row 10 fires observer exactly once with VSL_LIVE_OP_APPEND_TEXT. */
+        OK(vsl_live_changes_clear(och));
+        OK(vsl_live_changes_append(och, 10, STR("content"), 2, STR(" world")));
+        OK(vsl_live_publisher_publish(opub, och, 2, &opkt));
+        OK(vsl_live_replica_receive_observed(orep, borrowed(opkt), &oh, &ores, record_change, &st));
+        CHECK(ores.delivery == VSL_LIVE_APPLIED && st.calls == 3 &&
+              st.last_op == VSL_LIVE_OP_APPEND_TEXT && st.last_id == 10 &&
+              st.last_offset == 2 && st.last_text_size == 6 && st.last_rev == 2);
+        /* Duplicate delta must fire observer 0 times. */
+        OK(vsl_live_replica_receive_observed(orep, borrowed(opkt), &oh, &ores, record_change, &st));
+        CHECK(ores.delivery == VSL_LIVE_DUPLICATE && st.calls == 3);
+        vsl_live_packet_destroy(opkt);
+        vsl_live_changes_destroy(och);
+        vsl_live_replica_destroy(orep);
+        vsl_live_publisher_destroy(opub);
+        vsl_live_schema_destroy(os);
+    }
     vsl_live_replica_destroy(r);
     vsl_live_replica_destroy(late);
     return 0;

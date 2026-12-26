@@ -1,6 +1,6 @@
 """Tests for L0 Merkle Structural Hash & Identity-Aligned Diff/Patch.
 
-Run: python3 -m unittest discover -s prototype -v
+Run: python3 -m unittest discover -s prototype/tests -v
 """
 
 from __future__ import annotations
@@ -9,7 +9,7 @@ import os
 import sys
 import unittest
 
-sys.path.insert(0, os.path.dirname(__file__))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import vsl  # noqa: E402
 import vsldiff  # noqa: E402

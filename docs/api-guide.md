@@ -146,12 +146,21 @@ int main() {
 
 - [旧版 C ABI](../src/c_api/include/vsl/vsl_c.h) 与完整库一同提供。已有程序可继续使用 `VslModel`、`VslView`、补丁和编译接口。`VslView` 打开期间由调用方保活输入，`VslOwnedBuf` 用 `vsl_free_buf` 释放。新程序建议按上面的模块查表。
 - [只读文件接口](../src/runtime/include/vsl/runtime/runtime.h) 用 `vsl_runtime_open` 打开文件或包成员，查地址、条目数或命令数。`vsl_runtime_bytes` 借用的数据只活到 `vsl_runtime_close`。
-- 下列[在线接口](online.md)需要在构建库时启用 `VSL_BUILD_LIVE_C=ON`，不是链接完整 C 库就会自动获得。表中目标均加前缀 `verySL::`，额外开关也在构建库时开启。
+- 下列[在线接口](online/online.md)需要在构建库时启用 `VSL_BUILD_LIVE_C=ON`，不是链接完整 C 库就会自动获得。表中目标均加前缀 `verySL::`，额外开关也在构建库时开启。
 
 | C 头与目标 | 用途与额外开关 | 原生 C++ |
 |---|---|---|
 | [vsl_live_c.h](../src/live_c/include/vsl/vsl_live_c.h) · `vsl_live_c` | 发布增量、接收副本、同步恢复 | [Publisher / Replica](../src/live/include/vsl/live/sync.hpp) |
 | [vsl_blob_c.h](../src/blob_c/include/vsl/vsl_blob_c.h) · `vsl_blob_c` | 大正文分块与按需读取 | [ByteView](../src/blob/include/vsl/blob/blob.hpp)、[Receiver](../src/blob/include/vsl/blob/receiver.hpp) |
-| [vsl_window_c.h](../src/window_c/include/vsl/vsl_window_c.h) · `vsl_window_c` | 有序集合分页与订阅；`VSL_BUILD_WINDOW`，持久缓存另加 `VSL_BUILD_STORAGE` | [Timeline / Window](../src/window/include/vsl/window/window.hpp) |
+| [vsl_window_c.h](../src/window_c/include/vsl/vsl_window_c.h) · `vsl_window_c` | 有序集合分页与订阅；`VSL_BUILD_WINDOW`，持久缓存另加 `VSL_BUILD_STORAGE` | [Timeline / Window](../src/window/include/vsl/window/window.hpp) · [policy_bridge.hpp](../src/window/include/vsl/window/policy_bridge.hpp) |
 | [vsl_storage_c.h](../src/storage_c/include/vsl/vsl_storage_c.h) · `vsl_storage_c` | 副本持久化与重启恢复；`VSL_BUILD_STORAGE` | [PersistentReplica](../src/storage/include/vsl/storage/persistent.hpp) |
 | [vsl_prediction_c.h](../src/prediction_c/include/vsl/vsl_prediction_c.h) · `vsl_prediction_c` | 在权威结果返回前预览字段变化；`VSL_BUILD_PREDICTION` | [Predictions](../src/prediction/include/vsl/live/predictions.hpp) |
+
+## 内核图查询、不变量与 Schema 导出（C++ / CLI）
+
+| 能力 | C++ 头文件 | CLI 入口 |
+|---|---|---|
+| 通用图查询 / 反向引用 / 环检测 | [relation_index.hpp](../src/model/include/vsl/model/relation_index.hpp) | `vsl refs [--reverse] [--closure] [--cycles] [--meta TAG] [--path P] FILE` |
+| 跨字段 / 跨对象不变量检查 | [invariant.hpp](../src/sema/include/vsl/sema/invariant.hpp) | `vsl check [--no-dangling-refs] FILE...` |
+| JSON Schema Draft 2020-12 导出 | [json_schema.hpp](../src/sema/include/vsl/sema/json_schema.hpp) | `vsl schema [--title T] [--out FILE] FILE` |
+| 同步策略与因果水位线桥接 | [sync_policy.hpp](../src/live/include/vsl/live/sync_policy.hpp) · [policy_bridge.hpp](../src/window/include/vsl/window/policy_bridge.hpp) | 头文件直用（零额外依赖） |

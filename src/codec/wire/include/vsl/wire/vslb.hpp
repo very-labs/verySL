@@ -111,6 +111,9 @@ public:
     /// O(1) zero-copy leaf name of a RefId (empty if headless or out of range).
     std::string_view ref_leaf_name(u32 ref_id) const;
 
+    /// Match exactly one named part in the requested scope, including quoted names.
+    bool ref_is_single_name(u32 ref_id, RefScope scope) const;
+
     /// O(1) zero-copy leaf name of an Entry's head RefId (empty if headless).
     std::string_view entry_name(u32 entry_id) const;
     bool entry_has_local_name(u32 entry_id) const;

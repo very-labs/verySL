@@ -66,7 +66,7 @@ K = dict(
     LBRACE="LBRACE", RBRACE="RBRACE", LBRACKET="LBRACKET", RBRACKET="RBRACKET",
     LPAREN="LPAREN", RPAREN="RPAREN", LANGLE="LANGLE", RANGLE="RANGLE",
     COLON="COLON", COMMA="COMMA", DOT="DOT", DOTDOT="DOTDOT", SLASH="SLASH",
-    HASH="HASH", MOUNT="MOUNT", AT="AT", BANG="BANG", EQUALS="EQUALS", LARROW="LARROW",
+    HASH="HASH", MOUNT="MOUNT", AT="AT", EVAL_OPEN="EVAL_OPEN", BANG="BANG", EQUALS="EQUALS", LARROW="LARROW",
     RARROW="RARROW", BIARROW="BIARROW", FATARROW="FATARROW",
     NEWLINE="NEWLINE", EOF="EOF", RESERVED="RESERVED", ERROR="ERROR",
 )
@@ -254,6 +254,8 @@ class Tokenizer:
             self.adv()
             self.error("E0006", "the `+` operator is reserved; write an application (`Add { A <- x, B <- y }`)")
             self.add(K["RESERVED"], "+"); return
+        if ch == "$" and nxt == "{":
+            self.adv(2); self.add(K["EVAL_OPEN"], "${"); return
         if ch in RESERVED_CHARS:
             self.adv(); self.error("E0006", f"the `{ch}` character is reserved in verySL")
             self.add(K["RESERVED"], ch); return
@@ -397,6 +399,19 @@ class Tokenizer:
                 mapping = {"\\": "\\", '"': '"', "'": "'", "n": "\n", "r": "\r", "t": "\t"}
                 if esc in mapping:
                     out += mapping[esc]
+                elif esc in ("x", "u", "U"):
+                    width = 2 if esc == "x" else (4 if esc == "u" else 8)
+                    digits = self.src[self.i:self.i + width]
+                    if len(digits) == width and all(c in "0123456789abcdefABCDEF" for c in digits):
+                        for _ in range(width):
+                            self.adv()
+                        cp = int(digits, 16)
+                        if cp <= 0x10FFFF and not (0xD800 <= cp <= 0xDFFF):
+                            out += chr(cp)
+                        else:
+                            self.error("E0002", f"invalid unicode escape `\\{esc}{digits}`", self.line, self.col)
+                    else:
+                        self.error("E0002", f"invalid hex escape `\\{esc}`", self.line, self.col)
                 else:
                     self.error("E0002", f"unknown escape `\\{esc}`", self.line, self.col)
                     out += esc
@@ -1246,15 +1261,35 @@ class Parser:
         if t.kind == K["STRING"]:
             self.pos += 1
             return Scalar("string", t.value)
+        if t.kind == K["EVAL_OPEN"]:
+            self.pos += 1
+            ref = self.parse_ref()
+            self.expect(K["RBRACE"], "`}`")
+            return Scalar("eval", print_ref(ref))
         if t.kind == K["AT"]:
             self.pos += 1
             if t.value:
-                return Scalar("dataref", t.value)
-            if self.at(K["STRING"]):
-                st = self.cur()
+                loc = t.value
+            elif self.at(K["STRING"]):
+                loc = self.cur().value
                 self.pos += 1
-                return Scalar("dataref", st.value)
-            raise ParseError("E0132", "expected raw data reference after `@`", t)
+            else:
+                raise ParseError("E0132", "expected raw data reference after `@`", t)
+            if self.at(K["LPAREN"]):
+                self.parse_container("paren", "params")
+            if self.match(K["HASH"]):
+                digest_tok = self.cur()
+                if digest_tok.kind in (K["IDENT"], K["INT"]):
+                    self.pos += 1
+                    if self.match(K["COLON"]):
+                        hex_tok = self.cur()
+                        if hex_tok.kind in (K["IDENT"], K["INT"]):
+                            self.pos += 1
+                        else:
+                            raise ParseError("E0132", "expected digest hex after `:`", hex_tok)
+                else:
+                    raise ParseError("E0132", "expected digest after `#`", digest_tok)
+            return Scalar("dataref", loc)
         if t.kind == K["IDENT"] and t.text == "nan":
             self.pos += 1
             return Scalar("nan")

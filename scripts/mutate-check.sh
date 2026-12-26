@@ -27,7 +27,7 @@ if [ -n "$(git status --porcelain -- src tests)" ]; then
     exit 2
 fi
 
-restore() { git checkout -- src tests 2>/dev/null || true; }
+restore() { git checkout -- src/model/src/diff.cpp 2>/dev/null || true; }
 trap restore EXIT INT TERM
 
 # Each mutation: a name, the file, an exact snippet that must exist, its replacement,
@@ -77,25 +77,14 @@ PY
 status=0
 run_mutation "inverse ids not translated" \
     src/model/src/diff.cpp \
-'        if (iop.entry_id != kNullId) {
-            auto it = invert_id_map.find(iop.entry_id);
-            if (it != invert_id_map.end()) iop.entry_id = it->second;
-        }' \
-'        if (false) {
-        }' 3 || status=1
+'        iop.entry_id = st.resolve_id(iop.entry_id);' \
+'        (void)iop.entry_id;' 3 || status=1
 
 run_mutation "replace drops the shared tail" \
     src/model/src/diff.cpp \
-'                if (op.shared_tail != kNoSharedTail) {
-                    if (op.shared_tail >= shared_tail_ids.size() ||
-                        shared_tail_ids[op.shared_tail] == kNullId) {
-                        throw std::runtime_error("apply_patch: shared tail index out of range");
-                    }
-                    doc.entries[ne].tail =
-                        doc.clone_tail_from(shared_arena, shared_tail_ids[op.shared_tail]);
-                }
-                if (op.entry_id != kNullId) id_map[op.entry_id] = ne;' \
-'                if (op.entry_id != kNullId) id_map[op.entry_id] = ne;' 1 || status=1
+'                    doc.entries[ne].tail =
+                        doc.clone_tail_from(shared_arena, shared_tail_ids[op.shared_tail]);' \
+'                    (void)ne;' 1 || status=1
 
 # The remaining mutations guard older fixes. They are kept here so a refactor cannot
 # quietly remove the discrimination these tests were written to provide.
@@ -107,8 +96,10 @@ run_mutation "move source id not recorded" \
 
 run_mutation "delete addressed by position again" \
     src/model/src/diff.cpp \
-'                const size_t idx = idx_of_id(op.entry_id);' \
-'                const size_t idx = std::min<size_t>(op.index, st.entries.size() - 1);' 1 || status=1
+'        case PatchOpKind::DeleteEntry: {
+            const auto pos = st.position(op.entry_id);' \
+'        case PatchOpKind::DeleteEntry: {
+            const auto pos = std::min<size_t>(op.index, entries.size() - 1);' 1 || status=1
 
 # The last mutation's objects are still in the build tree even though the sources are
 # restored, so rebuild before reporting a clean tree.

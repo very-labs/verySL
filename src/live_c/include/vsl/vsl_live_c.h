@@ -106,6 +106,37 @@ void vsl_live_replica_destroy(VslLiveReplica*);
 VslLiveStatus vsl_live_replica_ack(const VslLiveReplica*, VslLiveAck*);
 /* A successful call can report RESYNC. schema_hash is optional. */
 VslLiveStatus vsl_live_replica_receive(VslLiveReplica*, VslLiveBytes, const uint64_t* schema_hash, VslLiveReceiveResult*);
+/* Opt-in applied change observer (additive ABI). String/array views are borrowed only for the callback duration. */
+enum {
+    VSL_LIVE_OP_SET_FIELD = 1,
+    VSL_LIVE_OP_RESET_FIELD,
+    VSL_LIVE_OP_SPLICE,
+    VSL_LIVE_OP_MOVE,
+    VSL_LIVE_OP_APPEND_TEXT,
+    VSL_LIVE_OP_REPLACE_RANGE,
+    VSL_LIVE_OP_INSERT_RANGE,
+    VSL_LIVE_OP_ERASE_RANGE
+};
+typedef struct VslLiveChange {
+    uint32_t op;
+    uint32_t is_snapshot;
+    uint64_t id;
+    VslLiveString list;
+    VslLiveString field;
+    VslLiveScalar value;
+    uint32_t start;
+    uint32_t remove_count;
+    const VslLiveInstance* insert;
+    size_t insert_count;
+    uint32_t target_index;
+    uint64_t offset;
+    uint64_t erase_count;
+    VslLiveString text;
+} VslLiveChange;
+typedef void (*VslLiveChangeFn)(void* ctx, const VslLiveChange* change, const VslLiveAck* ack);
+/* Invokes on_change only when delivery == VSL_LIVE_APPLIED (never for DUPLICATE/STALE/RESYNC). */
+VslLiveStatus vsl_live_replica_receive_observed(VslLiveReplica*, VslLiveBytes, const uint64_t* schema_hash,
+                                                VslLiveReceiveResult*, VslLiveChangeFn on_change, void* ctx);
 VslLiveStatus vsl_live_replica_reset(VslLiveReplica*, VslLiveBytes, VslLiveAck expected, const uint64_t* schema_hash, VslLiveReceiveResult*);
 VslLiveStatus vsl_live_replica_ids(const VslLiveReplica*, VslLiveString list, uint64_t* ids, size_t capacity, size_t* required);
 /* Returned text is borrowed until the next get, receive, reset, reader finish or destruction. */

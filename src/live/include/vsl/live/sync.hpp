@@ -60,12 +60,15 @@ private:
 
 enum class Delivery { Applied, Duplicate, Stale, Resync };
 struct ReceiveResult { Delivery delivery; SyncReason reason; Ack current; };
+using FrameObserver = std::function<void(const Frame&)>;
 class Replica {
 public:
     Replica(wire::ModelView schema, u64 stream);
     Replica(compose::SharedSchema, u64 stream);
     Delivery receive(std::span<const u8> bytes);
     ReceiveResult receive_ex(std::span<const u8>, std::optional<u64> schema_hash = {});
+    ReceiveResult receive_observed(std::span<const u8>, const FrameObserver& on_applied,
+                                   std::optional<u64> schema_hash = {});
     ReceiveResult reset_from_checkpoint(std::span<const u8>, Ack expected, std::optional<u64> schema_hash = {});
     Ack ack() const { return ack_; }
     bool fits(CheckpointLimits limits) const {
@@ -77,8 +80,9 @@ public:
 private:
     friend class CheckpointReader;
     friend class Publisher;
-    ReceiveResult accept(const Frame&, bool reset);
-    ReceiveResult checked(std::span<const u8>, bool reset, std::optional<u64>);
+    ReceiveResult accept(const Frame&, bool reset, const FrameObserver* on_applied = nullptr);
+    ReceiveResult checked(std::span<const u8>, bool reset, std::optional<u64>,
+                          const FrameObserver* on_applied = nullptr);
     compose::EditLayer layer_;
     Ack ack_;
 };

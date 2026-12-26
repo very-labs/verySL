@@ -32,7 +32,7 @@ Reader 及其副本共享同一快照，同一快照内的读取会串行执行�
 
 ## 回归
 
-[读写测试](../tests/cpp/test_blob_cache.cpp)检查预算拒绝、64 KiB 输入上限、跨块访问、摘要失败回滚、只读快照跨替换与清空、另一连接未提交写入时的可见性、旧库兼容及局部损坏。
+[读写测试](../../tests/cpp/test_blob_cache.cpp)检查预算拒绝、64 KiB 输入上限、跨块访问、摘要失败回滚、只读快照跨替换与清空、另一连接未提交写入时的可见性、旧库兼容及局部损坏。
 
 ```sh
 cmake -S . -B build/p8-cache -DVSL_BUILD_STORAGE=ON -DVSL_BUILD_WINDOW=ON -DVSL_BUILD_TESTS=ON -DVSL_BUILD_BLOB_STORE=OFF

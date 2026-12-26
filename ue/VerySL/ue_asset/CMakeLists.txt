@@ -1,28 +1,31 @@
 add_library(vsl_ext_ue_asset STATIC
-    src/atomic_write.cpp
-    src/custom_versions.cpp
-    src/dirty_manifest.cpp
-    src/payload_index.cpp
-    src/package.cpp
-    src/asset_index.cpp
-    src/extract_versions.cpp
-    src/codec_runtime.cpp
-    src/data_block.cpp
-    src/export_text.cpp
-    src/tagged_props.cpp
-    src/ue_extension.cpp
-    src/bootstrap_registry.cpp
-    src/bootstrap_files.cpp
-    src/native_layout.cpp
-    src/graph_pin_codec.cpp
-    src/blueprint_graph.cpp
-    src/blueprint_analysis.cpp
-    src/graph_node_registry.cpp
-    src/event_graph.cpp
+    src/write/atomic_write.cpp
+    src/package/custom_versions.cpp
+    src/write/dirty_manifest.cpp
+    src/package/payload_index.cpp
+    src/package/package.cpp
+    src/graph/asset_index.cpp
+    src/package/extract_versions.cpp
+    src/codec/codec_runtime.cpp
+    src/package/data_block.cpp
+    src/bootstrap/export_text.cpp
+    src/package/tagged_props.cpp
+    src/codec/ue_extension.cpp
+    src/bootstrap/bootstrap_registry.cpp
+    src/bootstrap/bootstrap_files.cpp
+    src/package/native_layout.cpp
+    src/graph/graph_pin_codec.cpp
+    src/graph/blueprint_graph.cpp
+    src/graph/blueprint_analysis.cpp
+    src/graph/graph_node_registry.cpp
+    src/graph/event_graph.cpp
 )
 target_include_directories(vsl_ext_ue_asset PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     $<INSTALL_INTERFACE:include>
+)
+target_include_directories(vsl_ext_ue_asset PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
 )
 target_link_libraries(vsl_ext_ue_asset PUBLIC
     vsl_host vsl_rules vsl_sema vsl_profile vsl_text vsl_wire vsl_model vsl_json

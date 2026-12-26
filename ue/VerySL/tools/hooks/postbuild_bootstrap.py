@@ -56,9 +56,9 @@ def run_postbuild(engine_dir: Path,
     include_config = source.get('VSL_BOOTSTRAP_INCLUDE_CONFIG', '').strip() == '1'
 
     if exporter is None:
-        tools_dir = str(Path(__file__).resolve().parent)
-        if tools_dir not in sys.path:
-            sys.path.insert(0, tools_dir)
+        scripts_dir = str(Path(__file__).resolve().parents[1] / 'scripts')
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
         import export_bootstrap
         exporter = export_bootstrap.export
 

@@ -32,28 +32,28 @@
 - [runtime-bind.md](runtime-bind.md) — 引擎无关的单向原语、`vsl_bind` 与批处理扩展
 
 ## 在线复制、窗口与持久化
-- [online.md](online.md) — 在线复制与恢复指南
-- [online-bench.md](online-bench.md) — 在线复制基准记录
-- [layer-sync.md](layer-sync.md) — 稀疏编辑与队列同步
-- [live-c.md](live-c.md) — Live C 接口与生命周期
-- [feedback.md](feedback.md) — 预测与操作回执
-- [persistence.md](persistence.md) — 持久恢复与存储回调
-- [journal-faults.md](journal-faults.md) — 日志故障与恢复验证
-- [store-concurrency.md](store-concurrency.md) — 存储并发约束
-- [storage-c.md](storage-c.md) — 存储 C 接口
-- [window.md](window.md) — 分页窗口与实时后缀
-- [window-c.md](window-c.md) — 窗口 C 接口
-- [window-cache.md](window-cache.md) — 离线页与文本缓存
+- [online/online.md](online/online.md) — 在线复制与恢复指南
+- [online/online-bench.md](online/online-bench.md) — 在线复制基准记录
+- [online/layer-sync.md](online/layer-sync.md) — 稀疏编辑与队列同步
+- [online/live-c.md](online/live-c.md) — Live C 接口与生命周期
+- [online/feedback.md](online/feedback.md) — 预测与操作回执
+- [online/persistence.md](online/persistence.md) — 持久恢复与存储回调
+- [online/journal-faults.md](online/journal-faults.md) — 日志故障与恢复验证
+- [online/store-concurrency.md](online/store-concurrency.md) — 存储并发约束
+- [online/storage-c.md](online/storage-c.md) — 存储 C 接口
+- [online/window.md](online/window.md) — 分页窗口与实时后缀
+- [online/window-c.md](online/window-c.md) — 窗口 C 接口
+- [online/window-cache.md](online/window-cache.md) — 离线页与文本缓存
 
 ## Blob 模块
-- [blob.md](blob.md) — Blob 概览
-- [blob-blocks.md](blob-blocks.md) — 分块模型
-- [blob-c.md](blob-c.md) — Blob C 接口
-- [blob-cache.md](blob-cache.md) — Blob 缓存
-- [blob-live.md](blob-live.md) — Blob 实时同步
-- [blob-persistence.md](blob-persistence.md) — Blob 持久化
-- [blob-store.md](blob-store.md) — Blob 存储
-- [blob-window.md](blob-window.md) — Blob 窗口
+- [online/blob.md](online/blob.md) — Blob 概览
+- [online/blob-blocks.md](online/blob-blocks.md) — 分块模型
+- [online/blob-c.md](online/blob-c.md) — Blob C 接口
+- [online/blob-cache.md](online/blob-cache.md) — Blob 缓存
+- [online/blob-live.md](online/blob-live.md) — Blob 实时同步
+- [online/blob-persistence.md](online/blob-persistence.md) — Blob 持久化
+- [online/blob-store.md](online/blob-store.md) — Blob 存储
+- [online/blob-window.md](online/blob-window.md) — Blob 窗口
 
 ## 领域扩展（Unreal Engine）
 - [../ue/VerySL/README.md](../ue/VerySL/README.md) — UE 插件集成与离线蓝图/依赖查询

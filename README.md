@@ -125,7 +125,7 @@ vsl bake --workspace ./assets --out ./dist/assets --jobs 8
 - `compose` merges objects weakest-to-strongest; `sparse-over` outputs replayable overlay layers.
 - `bake` builds incrementally by content hash into a dedicated output directory (`--full` forces a rebuild).
 
-Run Python reference prototype tests with `python3 -m unittest discover -s prototype`.
+Run Python reference prototype tests with `python3 -m unittest discover -s prototype/tests`.
 
 ## Documentation Map
 
@@ -134,7 +134,7 @@ Run Python reference prototype tests with `python3 -m unittest discover -s proto
 | Language & Semantics | [Positioning](docs/positioning.md) → [Grammar](grammar/verysl.ebnf) → [Language Spec](docs/spec.md) → [Metadata](docs/metadata.md) |
 | Format & Packages | [Binary Format](docs/wire-format.md) · [Packages & VFS](docs/language-package-vfs.md) |
 | Integration & ABI | [API Guide](docs/api-guide.md) · [Use Cases](docs/use-cases.md) · [C ABI Design](docs/c-abi.md) |
-| Sync & Runtime | [Online Replication](docs/online.md) · [Layer Sync](docs/layer-sync.md) · [Runtime Bind](docs/runtime-bind.md) · [Read-Only SDK](docs/shipping-bake-architecture.md) |
+| Sync & Runtime | [Online Replication](docs/online/online.md) · [Layer Sync](docs/online/layer-sync.md) · [Runtime Bind](docs/runtime-bind.md) · [Read-Only SDK](docs/shipping-bake-architecture.md) |
 | Architecture & Index | [Architecture](docs/architecture.md) · [Decisions](docs/decisions.md) · [Project Cache](docs/project-cache.md) · [All Docs](docs/README.md) |
 
 ## Relationship to JSON, YAML, and Protobuf

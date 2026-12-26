@@ -39,7 +39,7 @@ void save(vsl::compose::SharedSchema schema) {
 
 ## 验证
 
-[集成测试](../tests/cpp/test_blob_persistent.cpp)使用独立 SQLite 发布端和副本，覆盖检查点冻结期间追加、切换失败回滚、错误分段库、故意破坏末块后的前缀读取和严格校验、全量网络安装、原引用复用及切回内联。启用 `VSL_BUILD_TESTS` 后执行以下命令。
+[集成测试](../../tests/cpp/test_blob_persistent.cpp)使用独立 SQLite 发布端和副本，覆盖检查点冻结期间追加、切换失败回滚、错误分段库、故意破坏末块后的前缀读取和严格校验、全量网络安装、原引用复用及切回内联。启用 `VSL_BUILD_TESTS` 后执行以下命令。
 
 ```sh
 cmake --build build/online --target test_blob_persistent

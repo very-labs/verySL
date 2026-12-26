@@ -115,7 +115,7 @@ An entry has at most one tail (`E0110` for a second connective):
 - `<- value` — directed input relation.
 - `-> [ arrow-target ] [ block ]` — forward relation with target reference/list and/or callback block (at least one **REQUIRED**; `E0116`).
 - `<-> ref` — bidirectional relation between references.
-- `=> ( block | list )` — ordered body (commonly interpreted by graph/workflow Profiles as execution flow).
+- `=> ( block | list )` — body attached to an entry's head and optional parameters (no implicit execution; commonly interpreted by graph/workflow Profiles as an execution body). Both `{ ... }` and `[ ... ]` preserve declaration order: `=> { ... }` is a **named body** following object rules (unique named members), while `=> [ ... ]` is a **sequential body** following list rules (allows anonymous/repeated calls and bare returns such as `<- Target`, addressed via `#N`).
 - Bare `value` — value-position entry (scalars and bare refs cannot carry decorators; `E0133`).
 
 ### 5.3 Inline Entry-Values & Evaluation References

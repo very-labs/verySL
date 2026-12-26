@@ -140,23 +140,28 @@ Delivery Replica::receive(std::span<const u8> bytes) {
 ReceiveResult Replica::receive_ex(std::span<const u8> bytes, std::optional<u64> schema) {
     return checked(bytes, false, schema);
 }
+ReceiveResult Replica::receive_observed(std::span<const u8> bytes, const FrameObserver& on_applied,
+                                        std::optional<u64> schema) {
+    return checked(bytes, false, schema, on_applied ? &on_applied : nullptr);
+}
 ReceiveResult Replica::reset_from_checkpoint(std::span<const u8> bytes, Ack expected, std::optional<u64> schema) {
     if (expected != ack_) return {Delivery::Resync, SyncReason::StateChanged, ack_};
     return checked(bytes, true, schema);
 }
-ReceiveResult Replica::checked(std::span<const u8> bytes, bool reset, std::optional<u64> schema) {
+ReceiveResult Replica::checked(std::span<const u8> bytes, bool reset, std::optional<u64> schema,
+                               const FrameObserver* on_applied) {
     if (schema && *schema != layer_.schema()->hash()) return {Delivery::Resync, SyncReason::SchemaMismatch, ack_};
     try {
         auto f = decode_frame(bytes, *layer_.schema());
         if (f.stream != ack_.stream) return {Delivery::Resync, SyncReason::WrongStream, ack_};
-        return accept(f, reset);
+        return accept(f, reset, on_applied);
     } catch (const ChecksumError&) {
         return {Delivery::Resync, SyncReason::ChecksumMismatch, ack_};
     } catch (const std::logic_error&) {
         return {Delivery::Resync, SyncReason::InvalidFrame, ack_};
     }
 }
-ReceiveResult Replica::accept(const Frame& f, bool reset) {
+ReceiveResult Replica::accept(const Frame& f, bool reset, const FrameObserver* on_applied) {
     if (f.stream != ack_.stream || !f.epoch) throw std::invalid_argument("wrong stream");
     auto fail = [&](SyncReason why) { return ReceiveResult{Delivery::Resync, why, ack_}; };
     if (reset && !f.snapshot) return fail(SyncReason::InvalidFrame);
@@ -181,6 +186,7 @@ ReceiveResult Replica::accept(const Frame& f, bool reset) {
         layer_.apply(f.changes, f.target_hash);
     }
     ack_ = next;
+    if (on_applied && *on_applied) (*on_applied)(f);
     return {Delivery::Applied, SyncReason::None, ack_};
 }
 } // namespace vsl::live

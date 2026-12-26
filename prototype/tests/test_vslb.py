@@ -1,6 +1,6 @@
 """Tests for the VSLB v0.7 reference encoder/decoder + HASH section.
 
-Run: python3 -m unittest discover -s prototype -v
+Run: python3 -m unittest discover -s prototype/tests -v
 """
 
 from __future__ import annotations
@@ -10,13 +10,13 @@ import sys
 import unittest
 from pathlib import Path
 
-sys.path.insert(0, os.path.dirname(__file__))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import vsl  # noqa: E402
 import vslb  # noqa: E402
 import vsldiff  # noqa: E402
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EXAMPLES = os.path.join(os.path.dirname(HERE), "examples")
 
 

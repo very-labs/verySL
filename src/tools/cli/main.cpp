@@ -5,6 +5,7 @@
 #include "vsl/lsp/server.hpp"
 #include "vsl/model/diff.hpp"
 #include "vsl/model/hash.hpp"
+#include "vsl/model/relation_index.hpp"
 #include "vsl/profile/profile.hpp"
 #include "vsl/refactor/codemod.hpp"
 #include "vsl/refactor/refactor.hpp"
@@ -13,6 +14,8 @@
 #include "vsl/rules/pipeline.hpp"
 #include "vsl/support/parallel.hpp"
 #include "vsl/sema/abi.hpp"
+#include "vsl/sema/invariant.hpp"
+#include "vsl/sema/json_schema.hpp"
 #include "vsl/sema/sema.hpp"
 #include "vsl/vcs/temporal.hpp"
 #include "vsl/text/parser.hpp"
@@ -132,9 +135,11 @@ void print_usage() {
               << "  vsl --version\n"
               << "  vsl bake --workspace DIR --out DIR [--profile P] [--variant K=V] [--layer BASE=OVER] [--target NAME] [--jobs N] [--full]\n"
               << "           [--no-pack] [--keep-provenance] [--strip-mount NAME] (profiles, layers and mounts repeatable)\n"
-              << "  vsl check  [--profile P]... [--var K=V]... FILE...\n"
+              << "  vsl check  [--profile P]... [--var K=V]... [--no-dangling-refs] FILE...\n"
               << "  vsl eval   [--profile P]... [--var K=V]... FILE\n"
               << "  vsl graph  [--profile P]... [--dot] FILE\n"
+              << "  vsl refs   [--reverse] [--closure] [--cycles] [--meta TAG] [--path P] FILE\n"
+              << "  vsl schema [--title T] [--out FILE] FILE\n"
               << "  vsl fmt    FILE [--write]\n"
               << "  vsl pack   [--full] [--index] [--hash-index] IN.vsl OUT.vslb\n"
               << "  vsl unpack IN.vslb [OUT.vsl]\n"
@@ -389,6 +394,9 @@ int main(int argc, char** argv) try {
     bool value_delta_flag = false;
     bool no_hashes_flag = false;
     bool no_prune_inactive_flag = false;
+    bool no_dangling_refs_flag = false;
+    bool closure_flag = false;
+    bool cycles_flag = false;
     std::unordered_map<std::string, std::string> compose_variants;
     std::vector<vsl::refactor::CodemodRule> codemod_rules;
     std::string workspace_dir;
@@ -396,6 +404,8 @@ int main(int argc, char** argv) try {
     std::string journal_path;
     std::string dest_doc;
     std::string target_path;
+    std::string meta_tag;
+    std::string schema_title;
     std::string out_path;
     std::string cmd_out_path;
     std::string stage_arg;
@@ -426,6 +436,24 @@ int main(int argc, char** argv) try {
             no_hashes_flag = true;
         } else if (a == "--no-prune-inactive") {
             no_prune_inactive_flag = true;
+        } else if (a == "--no-dangling-refs") {
+            no_dangling_refs_flag = true;
+        } else if (a == "--closure") {
+            closure_flag = true;
+        } else if (a == "--cycles") {
+            cycles_flag = true;
+        } else if (a == "--meta") {
+            if (i + 1 >= argc || argv[i + 1][0] == '\0') {
+                std::cerr << "error: --meta requires a tag name\n";
+                return 2;
+            }
+            meta_tag = argv[++i];
+        } else if (a == "--title") {
+            if (i + 1 >= argc) {
+                std::cerr << "error: --title requires a string\n";
+                return 2;
+            }
+            schema_title = argv[++i];
         } else if (a == "--variant") {
             if (i + 1 >= argc) {
                 std::cerr << "error: --variant requires K=V\n";
@@ -727,6 +755,15 @@ int main(int argc, char** argv) try {
                     std::cerr << path << " [" << d.path << "]: " << d.code << ": " << d.message << "\n";
                 }
                 if (sem.has_errors()) { rc = 1; continue; }
+                if (no_dangling_refs_flag) {
+                    vsl::sema::InvariantSet inv;
+                    inv.no_dangling_refs = true;
+                    const auto violations = vsl::sema::check_invariants(m, inv);
+                    for (const auto& v : violations) {
+                        std::cerr << path << " [" << v.path << "]: " << v.rule << ": " << v.message << "\n";
+                    }
+                    if (!violations.empty()) { rc = 1; continue; }
+                }
                 std::cout << path << ": ok (" << m.root_entries.size() << " entries, "
                           << sem.graph.nodes.size() - 1 << " nodes, "
                           << sem.graph.edges.size() << " edges)\n";
@@ -734,6 +771,15 @@ int main(int argc, char** argv) try {
                 const auto errors = m.metadata_errors();
                 for (const auto& error : errors) std::cerr << path << ": " << error << '\n';
                 if (!errors.empty()) { rc = 1; continue; }
+                if (no_dangling_refs_flag) {
+                    vsl::sema::InvariantSet inv;
+                    inv.no_dangling_refs = true;
+                    const auto violations = vsl::sema::check_invariants(m, inv);
+                    for (const auto& v : violations) {
+                        std::cerr << path << " [" << v.path << "]: " << v.rule << ": " << v.message << "\n";
+                    }
+                    if (!violations.empty()) { rc = 1; continue; }
+                }
                 std::cout << path << ": ok (" << m.root_entries.size() << " entries)\n";
             }
         }
@@ -787,6 +833,66 @@ int main(int argc, char** argv) try {
                 std::cout << "  " << sem.graph.nodes[e.from_node].canonical_path
                           << " --[" << edge_kind_name(e.kind) << "]--> " << e.to_path << "\n";
             }
+        }
+        return 0;
+    }
+
+    if (cmd == "refs") {
+        if (args.size() != 1) { print_usage(); return 2; }
+        vsl::Model m;
+        if (!load_any(args[0], m)) return 1;
+        const auto index = vsl::RelationIndex::build(m);
+        if (cycles_flag) {
+            const auto cycles = index.find_cycles();
+            for (const auto& cycle : cycles) {
+                for (size_t i = 0; i < cycle.size(); ++i) {
+                    if (i > 0) std::cout << " -> ";
+                    std::cout << cycle[i];
+                }
+                std::cout << "\n";
+            }
+            return cycles.empty() ? 0 : 1;
+        }
+        if (!meta_tag.empty()) {
+            for (const auto& p : index.find_by_meta(meta_tag)) std::cout << p << "\n";
+            return 0;
+        }
+        if (!target_path.empty()) {
+            if (closure_flag) {
+                const auto list = reverse_flag ? index.reverse_closure(target_path)
+                                               : index.dependency_closure(target_path);
+                for (const auto& p : list) std::cout << p << "\n";
+            } else {
+                const auto edges = reverse_flag ? index.incoming(target_path)
+                                                : index.outgoing(target_path);
+                for (const auto& e : edges) {
+                    std::cout << e.from << " -> " << e.to << "\n";
+                }
+            }
+            return 0;
+        }
+        for (const auto& p : index.all_paths()) {
+            for (const auto& e : index.outgoing(p)) {
+                std::cout << e.from << " -> " << e.to << "\n";
+            }
+        }
+        return 0;
+    }
+
+    if (cmd == "schema") {
+        if (args.size() != 1) { print_usage(); return 2; }
+        vsl::Model m;
+        if (!load_any(args[0], m)) return 1;
+        const std::string out = vsl::sema::export_json_schema(m, schema_title, 2);
+        if (!out_path.empty()) {
+            std::vector<vsl::u8> bytes(out.begin(), out.end());
+            if (!write_file_bytes(out_path, bytes)) {
+                std::cerr << "error: cannot write " << out_path << "\n";
+                return 1;
+            }
+        } else {
+            std::cout << out;
+            if (out.empty() || out.back() != '\n') std::cout << "\n";
         }
         return 0;
     }

@@ -2,7 +2,7 @@
 
 Enable `VSL_BUILD_LIVE_C` in a full build. Include `<vsl/vsl_live_c.h>` and link `verySL::vsl_live_c`. This static library uses the C++ runtime. Use a C++ linker for the final binary. Programs using `VslModel` or `VslView` also include `<vsl/vsl_c.h>` and link `verySL::vsl_c` from the **same build**. A program supplying only VSLB needs no legacy C API. Existing `vsl_live_session_*` functions remain separate.
 
-The [standalone C11 example](../tests/c/test_live_c.c) builds and runs with the following commands from the repository root.
+The [standalone C11 example](../../tests/c/test_live_c.c) builds and runs with the following commands from the repository root.
 
 ```sh
 cmake -S . -B build/live-example -DVSL_BUILD_TESTS=ON -DVSL_BUILD_LIVE_C=ON

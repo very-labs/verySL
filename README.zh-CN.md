@@ -125,7 +125,7 @@ vsl bake --workspace ./assets --out ./dist/assets --jobs 8
 - `compose` 按从弱到强顺序合并对象；`sparse-over` 生成可重放的覆盖层。
 - `bake` 默认按内容摘要增量构建到专用输出目录（`--full` 强制重建）。
 
-参考原型可用 `python3 -m unittest discover -s prototype` 验证。
+参考原型可用 `python3 -m unittest discover -s prototype/tests` 验证。
 
 ## 文档地图
 
@@ -134,7 +134,7 @@ vsl bake --workspace ./assets --out ./dist/assets --jobs 8
 | 语言与语义 | [定位](docs/positioning.md) → [文法](grammar/verysl.ebnf) → [当前结构规范](docs/spec.md) → [元信息](docs/metadata.md) |
 | 文件与格式 | [二进制格式](docs/wire-format.md) · [地址和包](docs/language-package-vfs.md) |
 | 接入与兼容 | [模块地图](docs/api-guide.md) · [集成示例](docs/use-cases.md) · [ABI 设计](docs/c-abi.md) |
-| 同步与运行 | [在线复制与恢复](docs/online.md) · [分层同步](docs/layer-sync.md) · [运行时内存绑定](docs/runtime-bind.md) · [独立只读 SDK](docs/shipping-bake-architecture.md) |
+| 同步与运行 | [在线复制与恢复](docs/online/online.md) · [分层同步](docs/online/layer-sync.md) · [运行时内存绑定](docs/runtime-bind.md) · [独立只读 SDK](docs/shipping-bake-architecture.md) |
 | 架构与索引 | [分层架构](docs/architecture.md) · [决策](docs/decisions.md) · [项目缓存](docs/project-cache.md) · [全部文档](docs/README.zh-CN.md) |
 
 ## 与 JSON、YAML、Protocol Buffers 的关系

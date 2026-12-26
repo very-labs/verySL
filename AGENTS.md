@@ -16,7 +16,7 @@ ctest --test-dir build -C Release --output-on-failure
 ctest --test-dir build -C Release -R "^sdk_(deliver|validate|reload)$" -V
 ctest --test-dir build -C Release -R "vsl_bind|vsl_m5_m6_sema|vsl_fuzz_10k" --output-on-failure
 ctest --test-dir build -C Release -R ue --output-on-failure
-python3 -m unittest discover -s prototype -v
+python3 -m unittest discover -s prototype/tests -v
 
 # Isolated read-only runtime SDK
 cmake -S . -B build-runtime -DVSL_RUNTIME_ONLY=ON -DVSL_WITH_LORE=OFF -DCMAKE_BUILD_TYPE=MinSizeRel
@@ -43,3 +43,4 @@ UE Python bundle tests (`vsl_ue_bundle`, `vsl_ue_bundle_cli`) require `blake3` (
 - 设计文档和提交说明直接记录本仓库的需求、决策与验证结果。示例与基准应能在仓库内独立理解。
 - 默认兼顾 Windows、macOS、Linux。优先标准库，平台 API 与条件编译收在所属模块的 HAL 实现内，公共头和业务逻辑保持平台无关。
 - 显式包含所用标准头。文件操作用原生路径，协议路径统一分隔符后交给序列化器。递归解析注意 Windows 默认线程栈，用 RAII 恢复状态，避免逐层重抛。
+- 所有测试必须放在 `tests/`（或 UE 插件/模块下的 `Tests/`）目录内，禁止与业务源码或工具脚本混放。

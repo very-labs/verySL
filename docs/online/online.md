@@ -39,7 +39,7 @@ flowchart TD
 
 |现有实现|复用决策与限制|
 |---|---|
-|[内存布局](memory-layout.md) 与 Schema|可变模型的视图是借用，调用者须冻结写入。映射走 runtime 的只读 HAL。冻结快照用已验证的字节持有别名共享指针。字段 ID 按名字稳定，须结合原型检查。字典下标仅对同布局有效。默认值参与 base hash。|
+|[内存布局](../memory-layout.md) 与 Schema|可变模型的视图是借用，调用者须冻结写入。映射走 runtime 的只读 HAL。冻结快照用已验证的字节持有别名共享指针。字段 ID 按名字稳定，须结合原型检查。字典下标仅对同布局有效。默认值参与 base hash。|
 |[稀疏层与 Live](layer-sync.md)|事务在写时复制的页上计算，发布前验证预算和目标摘要。Splice/Move 支持可变顺序，Move 定位源 ID 需要扫描。AppendText 按字节末尾校验，SetField 可最终修订，ResetField 恢复原型。|
 |编码与历史|按名帧保留兼容。适用且更小时选用绑定 Schema 的自适应帧。按完整 Ack 和双预算补发，共享包可跨淘汰。完整帧上限 16 MiB 和 262144 项。大状态用显式检查点预算及分段 writer。reader 在 finish 前只改暂存层。|
 |旧 C ABI 与预测|原 LivePatchSession 处理文档差分与回滚。新增 C 接口封装既有在线对象。Predictions 是临时展示层，reconcile 检查世代及字段可用性。|
@@ -73,7 +73,7 @@ ctest --test-dir build/base -E mutation --output-on-failure
 
 ## P1 从 C11 与 Swift 使用在线接口
 
-从[最小 C11 程序](../tests/online_sdk/minimal.c)开始。它建立共享 Schema、安装初始快照、提交一次 Splice 并检查副本的应用结果。完整流程见 [Live C 接口与生命周期](live-c.md)、[存储 C 接口](storage-c.md)和 [Swift 导入测试](../tests/online_sdk/live.swift)。接口是静态库，C 调用方用 C++ 链接器完成最终链接。Swift 测试覆盖选项初始化、版本、句柄、UTF-8 参数和批次清理。完整同步往返由 C11 测试覆盖。
+从[最小 C11 程序](../../tests/online_sdk/minimal.c)开始。它建立共享 Schema、安装初始快照、提交一次 Splice 并检查副本的应用结果。完整流程见 [Live C 接口与生命周期](live-c.md)、[存储 C 接口](storage-c.md)和 [Swift 导入测试](../../tests/online_sdk/live.swift)。接口是静态库，C 调用方用 C++ 链接器完成最终链接。Swift 测试覆盖选项初始化、版本、句柄、UTF-8 参数和批次清理。完整同步往返由 C11 测试覆盖。
 
 | 开关 | 新增目标 | 依赖与边界 |
 |---|---|---|
@@ -89,7 +89,7 @@ ctest --test-dir build/base -E mutation --output-on-failure
 
 ## P2 选取窗口与更新正文
 
-[完整窗口示例](window.md)演示 `latest(50)`、`before`、`follow_tail`、锚点和旧页刷新。[百万条测试](../tests/cpp/test_window.cpp)用独立完整集合核对 100 次前翻，穿插追加和双客户端读取，另查稀疏键、重叠、撤回、跳转、过期和重复。`Timeline` 的权威索引在内存中，保留已删 ID 防止复用。数据量限制仍需在权威端评估。设备端按条数和计费字节控制驻留。单页上限 16 MiB，超大正文应分开读取。
+[完整窗口示例](window.md)演示 `latest(50)`、`before`、`follow_tail`、锚点和旧页刷新。[百万条测试](../../tests/cpp/test_window.cpp)用独立完整集合核对 100 次前翻，穿插追加和双客户端读取，另查稀疏键、重叠、撤回、跳转、过期和重复。`Timeline` 的权威索引在内存中，保留已删 ID 防止复用。数据量限制仍需在权威端评估。设备端按条数和计费字节控制驻留。单页上限 16 MiB，超大正文应分开读取。
 
 持续生成的文本可先在宿主合并多个 token，再以当前字节长度为 offset 提交 `AppendText`。网络分片与 UTF-8 码点不对齐，显示端保留未完成的字节序列。完整纠正用 `SetField`，恢复默认值用 `ResetField`。临时预览可丢弃。只有已提交内容能用修订恢复，重连时根据已确认长度重放。不要把可见字符数当成字节位置。
 
@@ -97,7 +97,7 @@ ctest --test-dir build/base -E mutation --output-on-failure
 
 [持久化契约](persistence.md)给出发布、恢复、轮转和存储回调示例。[故障记录](journal-faults.md)覆盖 14 组子进程中断及数据库破坏测试。检查点分批写入备用槽，校验后原子切换。启动会校验保留历史，只应用检查点后的记录。操作回执跨压缩保留原包，宿主可在重试期结束后显式释放。没有可靠存储屏障时不能发出持久确认。
 
-[投影示例](../tests/online_sdk/projection.cpp)让两个订阅分别消费四条事实。受限订阅只生成两次发布，来源水位为 4，投影游标为 3，修订为 2。它从旧检查点重开，补一帧追平，并用新世代重建核对状态摘要。无权限事实只推进本地水位。授权应先于构造变化和选择原型，连默认值、附属正文与标识也需审查。来源游标若会暴露受限活动频率，宿主须另行映射成对外安全的位置。
+[投影示例](../../tests/online_sdk/projection.cpp)让两个订阅分别消费四条事实。受限订阅只生成两次发布，来源水位为 4，投影游标为 3，修订为 2。它从旧检查点重开，补一帧追平，并用新世代重建核对状态摘要。无权限事实只推进本地水位。授权应先于构造变化和选择原型，连默认值、附属正文与标识也需审查。来源游标若会暴露受限活动频率，宿主须另行映射成对外安全的位置。
 
 直接调用 `Publisher::publish` 的提交回调时，先编码并为历史分配空间，回调抛错会撤销候选提交。禁止重入。`restore` 仅用于身份与预算一致的空发布者，恢复状态不重造历史。若使用借用的模型，恢复后继续保持该模型只读且存活。常规持久化建议使用 `PersistentPublisher`。
 
@@ -110,13 +110,13 @@ ctest --test-dir build/base -E mutation --output-on-failure
 [预测反馈](feedback.md)描述请求 ID、期望世代与修订、结果修订和游标。Accepted 只说明已受理，Applied 回执到达时仍需等权威状态推进到目标位置再清理预测。拒绝、冲突、过期、换代和对象消失均应撤销相应临时显示。执行端自行持久化请求去重和外部副作用结果，复制日志无法为外部操作提供恰好一次保证。
 
 1. 宿主传输层负责认证、加密、拥塞控制、连接迁移与多流调度。应用先核对路由、授权、Schema 与基础摘要。使用消息边界时直接交付完整包。逻辑流 ID 跨连接稳定，可在同一连接上复用多个订阅。
-2. 可靠有序字节流可用 [StreamDecoder](../src/live/include/vsl/live/stream.hpp)。头为小端 u32 载荷长度、小端 u64 路由和一字节类型，1 为帧、2 为检查点块、3 为窗口。按 `push` 返回量推进输入，`ready` 后先 `take`，剩余输入继续处理。包长超过上限或头非法时丢弃该流并重建，路由仍需与内层身份比对。连接更换时 `reset` 丢弃半包。
+2. 可靠有序字节流可用 [StreamDecoder](../../src/live/include/vsl/live/stream.hpp)。头为小端 u32 载荷长度、小端 u64 路由和一字节类型，1 为帧、2 为检查点块、3 为窗口。按 `push` 返回量推进输入，`ready` 后先 `take`，剩余输入继续处理。包长超过上限或头非法时丢弃该流并重建，路由仍需与内层身份比对。连接更换时 `reset` 丢弃半包。
 3. `stream_header` 和共享载荷可分散发送，二者都要活到异步完成。对每个订阅限制字节与在途包数，队列满时停止拉取。检查点和实时包分队列调度，单一有序流只在完整消息之间切换。16 或 48 KiB 是测试载荷预算，若限制包含封装还需扣除头部。单帧过大时根据 `required_bytes` 调整，或使用分段快照。
-4. 冻结检查点后暂存同流后缀，完成安装再逐帧应用。排队超预算可放弃暂存并从确认点重取。换连接后按最后有效 Ack 补发，持久副本使用 Durable Ack。[分段与重连测试](../tests/cpp/test_online_stream.cpp)覆盖逐位置拆包、背压、双预算、快照与增量交错、断线和重发。未接入实际传输服务。
+4. 冻结检查点后暂存同流后缀，完成安装再逐帧应用。排队超预算可放弃暂存并从确认点重取。换连接后按最后有效 Ack 补发，持久副本使用 Durable Ack。[分段与重连测试](../../tests/cpp/test_online_stream.cpp)覆盖逐位置拆包、背压、双预算、快照与增量交错、断线和重发。未接入实际传输服务。
 
 ## P6 验证与复现
 
-macOS arm64、AppleClang 21、SQLite 3.54.0 上，Release 与 ASan 加 UBSan 各通过 68/68，独立安装包通过 6/6，Swift 导入程序通过。最小运行时和无 SQLite 的 Live C 加窗口均独立构建成功。四个变异在隔离源码副本中分别触发 5、2、2、1 个失败检查，副本仅将脚本的 Git 恢复改成从原始文件恢复，关闭无关扩展。原脚本会还原源码，仅在干净副本运行。[手动 CI](../.github/workflows/online.yml)提供 Linux、Windows 与 macOS 的验证入口。本次未运行远程 CI、移动真机、断电或真实网络测试。
+macOS arm64、AppleClang 21、SQLite 3.54.0 上，Release 与 ASan 加 UBSan 各通过 68/68，独立安装包通过 6/6，Swift 导入程序通过。最小运行时和无 SQLite 的 Live C 加窗口均独立构建成功。四个变异在隔离源码副本中分别触发 5、2、2、1 个失败检查，副本仅将脚本的 Git 恢复改成从原始文件恢复，关闭无关扩展。原脚本会还原源码，仅在干净副本运行。[手动 CI](../../.github/workflows/online.yml)提供 Linux、Windows 与 macOS 的验证入口。本次未运行远程 CI、移动真机、断电或真实网络测试。
 
 [基准、内存和命令](online-bench.md)记录 10 万、100 万、200 万三档。百万条已建索引取最近 50 条 p50 为 0.958 µs，含编解码与新副本合并为 18.375 µs，首屏 4709 B，窗口净普通堆分配 10416 B。百万结构化行纯检查点恢复约 212 ms。两项负载不同，均未计网络往返。16 MiB 正文追加中位数 0.375 µs，扩容时单次可达约 1.4 ms。
 
@@ -149,9 +149,9 @@ build/swift-live
 3. 内联页继续使用 VSW1，带正文引用的页使用 VSW2。升级前协商接收能力。实测 32 MiB 和 128 MiB 正文均可从 153 B 单行页取得引用，再分块还原。多行页仍有 16 MiB 总上限，宿主应控制行数和内联阈值。权威端保留当前正文，`TextReader` 也会累积完整内容。
 4. 升级前备份旧库，迁移后的新头无法由旧版直接打开。自定义 C++ 存储后端需要重新编译，旧回执迁移需实现 `visit_keys`。[SQLite 只读快照](store-concurrency.md)可和写入并行。同一对象由宿主串行调度，分批检查点允许在批次间发布。磁盘预留两代空间，副本安装外部快照仍是单次替换事务。
 5. [窗口 C ABI](window-c.md)可用独立目标消费。[预测](feedback.md)可借用 [持久副本](storage-c.md)的已应用视图。副本销毁前停止使用借用，重开后重新取得视图。
-6. [联合压力测试](../tests/cpp/test_online_soak.cpp)使用独立的发布端和副本 SQLite 文件。每四次来源推进发布一次约 8 KiB 正文，每 64 次冻结检查点并轮转，每 128 次重开，检查重复包、乱序、提交失败、过期补快照、请求重试及回执数量。短测默认 256 次，`VSL_LONG_TESTS` 增加 10,000 次用例。
+6. [联合压力测试](../../tests/cpp/test_online_soak.cpp)使用独立的发布端和副本 SQLite 文件。每四次来源推进发布一次约 8 KiB 正文，每 64 次冻结检查点并轮转，每 128 次重开，检查重复包、乱序、提交失败、过期补快照、请求重试及回执数量。短测默认 256 次，`VSL_LONG_TESTS` 增加 10,000 次用例。
 
-按 P6 配置追加 `-DVSL_LONG_TESTS=ON`。macOS arm64 上 Release 与 ASan 加 UBSan 各通过 72/72，独立安装消费通过 7/7，Live 和窗口 Swift 示例通过。另验无存储的 C 接口、独立运行时及 iOS arm64 静态库交叉编译。[手动 CI](../.github/workflows/online.yml)覆盖 Linux、macOS、Windows，本次未执行远程矩阵或移动真机测试。
+按 P6 配置追加 `-DVSL_LONG_TESTS=ON`。macOS arm64 上 Release 与 ASan 加 UBSan 各通过 72/72，独立安装消费通过 7/7，Live 和窗口 Swift 示例通过。另验无存储的 C 接口、独立运行时及 iOS arm64 静态库交叉编译。[手动 CI](../../.github/workflows/online.yml)覆盖 Linux、macOS、Windows，本次未执行远程矩阵或移动真机测试。
 
 ```sh
 VSL_TEST_MILLION=1 ctest --test-dir build/online-release -R '^vsl_persistent$' -V

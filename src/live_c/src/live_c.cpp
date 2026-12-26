@@ -215,6 +215,78 @@ VslLiveStatus vsl_live_replica_ack(const VslLiveReplica* r, VslLiveAck* out) {
 VslLiveStatus vsl_live_replica_receive(VslLiveReplica* r, VslLiveBytes b, const uint64_t* hash, VslLiveReceiveResult* out) {
     return guard([&] { require(r && out); *out=result(r->value.receive_ex(bytes(b),expected_hash(hash))); });
 }
+VslLiveStatus vsl_live_replica_receive_observed(VslLiveReplica* r, VslLiveBytes b, const uint64_t* hash,
+                                                VslLiveReceiveResult* out, VslLiveChangeFn on_change, void* ctx) {
+    return guard([&] {
+        require(r && out);
+        live::FrameObserver obs;
+        if (on_change) {
+            obs = [on_change, ctx](const live::Frame& f) {
+                VslLiveAck next_ack{f.stream, f.epoch, f.revision, f.cursor, f.target_hash};
+                const uint32_t snap = f.snapshot ? 1u : 0u;
+                std::vector<VslLiveInstance> inst_scratch;
+                for (const auto& op : f.changes) {
+                    VslLiveChange c{};
+                    c.is_snapshot = snap;
+                    if (const auto* sf = std::get_if<compose::SetField>(&op)) {
+                        c.op = VSL_LIVE_OP_SET_FIELD;
+                        c.id = sf->id;
+                        c.field = {sf->field.data(), sf->field.size()};
+                        c.value = scalar(sf->value);
+                    } else if (const auto* rf = std::get_if<compose::ResetField>(&op)) {
+                        c.op = VSL_LIVE_OP_RESET_FIELD;
+                        c.id = rf->id;
+                        c.field = {rf->field.data(), rf->field.size()};
+                    } else if (const auto* sp = std::get_if<compose::Splice>(&op)) {
+                        c.op = VSL_LIVE_OP_SPLICE;
+                        c.list = {sp->list.data(), sp->list.size()};
+                        c.start = sp->start;
+                        c.remove_count = sp->remove;
+                        inst_scratch.clear();
+                        inst_scratch.reserve(sp->insert.size());
+                        for (const auto& row : sp->insert) {
+                            inst_scratch.push_back({row.id, {row.prototype.data(), row.prototype.size()}});
+                        }
+                        c.insert = inst_scratch.empty() ? nullptr : inst_scratch.data();
+                        c.insert_count = inst_scratch.size();
+                    } else if (const auto* mv = std::get_if<compose::Move>(&op)) {
+                        c.op = VSL_LIVE_OP_MOVE;
+                        c.id = mv->id;
+                        c.list = {mv->list.data(), mv->list.size()};
+                        c.target_index = mv->index;
+                    } else if (const auto* ap = std::get_if<compose::AppendText>(&op)) {
+                        c.op = VSL_LIVE_OP_APPEND_TEXT;
+                        c.id = ap->id;
+                        c.field = {ap->field.data(), ap->field.size()};
+                        c.offset = ap->offset;
+                        c.text = {ap->suffix.data(), ap->suffix.size()};
+                    } else if (const auto* rr = std::get_if<compose::ReplaceRange>(&op)) {
+                        c.op = VSL_LIVE_OP_REPLACE_RANGE;
+                        c.id = rr->id;
+                        c.field = {rr->field.data(), rr->field.size()};
+                        c.offset = rr->offset;
+                        c.erase_count = rr->remove;
+                        c.text = {rr->text.data(), rr->text.size()};
+                    } else if (const auto* ir = std::get_if<compose::InsertRange>(&op)) {
+                        c.op = VSL_LIVE_OP_INSERT_RANGE;
+                        c.id = ir->id;
+                        c.field = {ir->field.data(), ir->field.size()};
+                        c.offset = ir->offset;
+                        c.text = {ir->text.data(), ir->text.size()};
+                    } else if (const auto* er = std::get_if<compose::EraseRange>(&op)) {
+                        c.op = VSL_LIVE_OP_ERASE_RANGE;
+                        c.id = er->id;
+                        c.field = {er->field.data(), er->field.size()};
+                        c.offset = er->offset;
+                        c.erase_count = er->remove;
+                    }
+                    on_change(ctx, &c, &next_ack);
+                }
+            };
+        }
+        *out = result(r->value.receive_observed(bytes(b), obs, expected_hash(hash)));
+    });
+}
 VslLiveStatus vsl_live_replica_reset(VslLiveReplica* r, VslLiveBytes b, VslLiveAck expected,
                                     const uint64_t* hash, VslLiveReceiveResult* out) {
     return guard([&] { require(r && out); *out=result(r->value.reset_from_checkpoint(bytes(b),ack(expected),expected_hash(hash))); });

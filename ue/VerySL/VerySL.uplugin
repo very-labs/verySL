@@ -10,13 +10,13 @@
     ],
     "PostBuildSteps": {
         "Win64": [
-            "python \"$(PluginDir)/tools/postbuild_bootstrap.py\" --engine-dir \"$(EngineDir)\" --project-dir \"$(ProjectDir)\" --platform \"$(TargetPlatform)\" --target-type \"$(TargetType)\""
+            "python \"$(PluginDir)/tools/hooks/postbuild_bootstrap.py\" --engine-dir \"$(EngineDir)\" --project-dir \"$(ProjectDir)\" --platform \"$(TargetPlatform)\" --target-type \"$(TargetType)\""
         ],
         "Mac": [
-            "python3 \"$(PluginDir)/tools/postbuild_bootstrap.py\" --engine-dir \"$(EngineDir)\" --project-dir \"$(ProjectDir)\" --platform \"$(TargetPlatform)\" --target-type \"$(TargetType)\""
+            "python3 \"$(PluginDir)/tools/hooks/postbuild_bootstrap.py\" --engine-dir \"$(EngineDir)\" --project-dir \"$(ProjectDir)\" --platform \"$(TargetPlatform)\" --target-type \"$(TargetType)\""
         ],
         "Linux": [
-            "python3 \"$(PluginDir)/tools/postbuild_bootstrap.py\" --engine-dir \"$(EngineDir)\" --project-dir \"$(ProjectDir)\" --platform \"$(TargetPlatform)\" --target-type \"$(TargetType)\""
+            "python3 \"$(PluginDir)/tools/hooks/postbuild_bootstrap.py\" --engine-dir \"$(EngineDir)\" --project-dir \"$(ProjectDir)\" --platform \"$(TargetPlatform)\" --target-type \"$(TargetType)\""
         ]
     }
 }

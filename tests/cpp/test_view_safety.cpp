@@ -246,6 +246,43 @@ void test_view_verify_and_cycle_rejection() {
               !mv.entry_has_mount(mv.root_entry_id(0), "Other"),
           "VslbView::entry_has_mount works zero-copy");
 
+    auto names = vsl::text::parse_text("package /n\nA = .Name\nB = .wrong.Name\nC = .`wrong.Name`\nD = Name\nE = .#0\nF = .Name.#0\n");
+    check(!names.diags.has_errors(), "scoped names parse");
+    auto nb = vsl::wire::encode(names.model, true);
+    auto nv = vsl::wire::VslbView::open_verified(nb);
+    auto ref = [&](vsl::u32 i) { return static_cast<vsl::u32>(nv.value_payload(nv.entry_value_id(nv.root_entry_id(i)))); };
+    check(nv.ref_is_single_name(ref(0), vsl::RefScope::Self) && !nv.ref_is_single_name(ref(1), vsl::RefScope::Self) &&
+          nv.ref_is_single_name(ref(2), vsl::RefScope::Self) && nv.ref_leaf_name(ref(2)) == "wrong.Name" &&
+          !nv.ref_is_single_name(ref(3), vsl::RefScope::Self) && nv.ref_is_single_name(ref(3), vsl::RefScope::None) &&
+          !nv.ref_is_single_name(ref(4), vsl::RefScope::Self) && !nv.ref_is_single_name(ref(5), vsl::RefScope::Self) &&
+          !nv.ref_is_single_name(0, vsl::RefScope::None) && !nv.ref_is_single_name(UINT32_MAX, vsl::RefScope::Self),
+          "ref_is_single_name checks scope, part count, ordinal and bounds");
+
+    // Mutate A's single-part REFS/PARTS record to carry an ordinal (ordinal = 0) while keeping its name:
+    // even on an unverified VslbView::open(), ref_is_single_name must reject part.ordinal != kNoOrdinal.
+    {
+        auto nb_ord = nb;
+        const vsl::u32 nsec = rd32(nb_ord, 12);
+        size_t refs_off = 0, chld_off = 0;
+        for (vsl::u32 i = 0; i < nsec; ++i) {
+            const size_t p = 32 + static_cast<size_t>(i) * 16;
+            const char* tag = reinterpret_cast<const char*>(nb_ord.data() + p);
+            if (!std::strncmp(tag, "REFS", 4)) refs_off = rd32(nb_ord, p + 8);
+            else if (!std::strncmp(tag, "CHLD", 4)) chld_off = rd32(nb_ord, p + 8);
+        }
+        check(refs_off && chld_off, "REFS/CHLD sections found");
+        const vsl::u32 ref_cnt = rd32(nb_ord, refs_off);
+        const size_t parts_base = refs_off + 4 + static_cast<size_t>(ref_cnt) * 16;
+        const vsl::u32 r0 = ref(0);
+        const vsl::u32 poff = rd32(nb_ord, refs_off + 4 + static_cast<size_t>(r0 - 1) * 16 + 4);
+        const vsl::u32 pid = rd32(nb_ord, chld_off + 4 + static_cast<size_t>(poff) * 4);
+        const size_t part_off = parts_base + 4 + static_cast<size_t>(pid - 1) * 16;
+        wr32(nb_ord, part_off + 8, 0u);  // ordinal = 0 (!= kNoOrdinal)
+        auto nv_ord = vsl::wire::VslbView::open(nb_ord);
+        check(!nv_ord.ref_is_single_name(r0, vsl::RefScope::Self),
+              "ref_is_single_name rejects single-part ref with non-kNoOrdinal");
+    }
+
     // H1 regression: TypeKind::Apply and TypeKind::Columns pass open_verified() and decode()
     auto rg = vsl::text::parse_text("package /g\nM : Map<string, int32> = {}\nT : [Row{x, y}] = []\n");
     check(!rg.diags.has_errors(), "Apply/Columns sample parses");

@@ -4,9 +4,10 @@ import sys
 import tempfile
 import unittest
 
-TOOLS_DIR = Path(__file__).resolve().parent
-if str(TOOLS_DIR) not in sys.path:
-    sys.path.insert(0, str(TOOLS_DIR))
+TOOLS_DIR = Path(__file__).resolve().parents[1]
+HOOKS_DIR = TOOLS_DIR / 'hooks'
+if str(HOOKS_DIR) not in sys.path:
+    sys.path.insert(0, str(HOOKS_DIR))
 
 import postbuild_bootstrap as pb
 
@@ -17,7 +18,7 @@ class PostBuildBootstrapTests(unittest.TestCase):
         steps = data.get('PostBuildSteps', {})
         for plat in ('Win64', 'Mac', 'Linux'):
             self.assertIn(plat, steps)
-            self.assertIn('postbuild_bootstrap.py', steps[plat][0])
+            self.assertIn('tools/hooks/postbuild_bootstrap.py', steps[plat][0])
             self.assertNotIn('$(ProjectName)', steps[plat][0])
 
     def test_default_off_skips_export(self):

@@ -3,8 +3,13 @@
 import argparse
 import re
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
+
+SCRIPTS_DIR = Path(__file__).resolve().parents[1] / 'scripts'
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
 
 from bootstrap_bundle import parse
 from stable_defaults import compare
@@ -119,7 +124,7 @@ def main():
     parser.add_argument('project', type=Path)
     parser.add_argument('vsl', type=Path)
     args = parser.parse_args()
-    schema = Path(__file__).resolve().parents[1] / 'ue_asset/profiles/built-in/bootstrap/ue_reflection.vsl'
+    schema = Path(__file__).resolve().parents[2] / 'ue_asset/profiles/built-in/bootstrap/ue_reflection.vsl'
     with tempfile.TemporaryDirectory(prefix='bootstrap test ') as folder:
         def export(modules, out, *options):
             command = [args.editor.resolve(), args.project.resolve(), '-run=VerySLBootstrap',

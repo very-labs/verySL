@@ -32,28 +32,28 @@ Browse design specs, wire formats, and integration guides by topic.
 - [runtime-bind.md](runtime-bind.md) — Engine-agnostic unidirectional primitives, `vsl_bind`, and batch extensions
 
 ## Online Replication, Windows & Persistence
-- [online.md](online.md) — Online replication and recovery guide
-- [online-bench.md](online-bench.md) — Online replication benchmarks
-- [layer-sync.md](layer-sync.md) — Sparse edits and queue synchronization
-- [live-c.md](live-c.md) — Live C API and lifecycle
-- [feedback.md](feedback.md) — Prediction and operation receipts
-- [persistence.md](persistence.md) — Durable recovery and storage callbacks
-- [journal-faults.md](journal-faults.md) — Journal fault and recovery verification
-- [store-concurrency.md](store-concurrency.md) — Storage concurrency constraints
-- [storage-c.md](storage-c.md) — Storage C API
-- [window.md](window.md) — Paginated windows and live suffixes
-- [window-c.md](window-c.md) — Window C API
-- [window-cache.md](window-cache.md) — Offline page and text cache
+- [online/online.md](online/online.md) — Online replication and recovery guide
+- [online/online-bench.md](online/online-bench.md) — Online replication benchmarks
+- [online/layer-sync.md](online/layer-sync.md) — Sparse edits and queue synchronization
+- [online/live-c.md](online/live-c.md) — Live C API and lifecycle
+- [online/feedback.md](online/feedback.md) — Prediction and operation receipts
+- [online/persistence.md](online/persistence.md) — Durable recovery and storage callbacks
+- [online/journal-faults.md](online/journal-faults.md) — Journal fault and recovery verification
+- [online/store-concurrency.md](online/store-concurrency.md) — Storage concurrency constraints
+- [online/storage-c.md](online/storage-c.md) — Storage C API
+- [online/window.md](online/window.md) — Paginated windows and live suffixes
+- [online/window-c.md](online/window-c.md) — Window C API
+- [online/window-cache.md](online/window-cache.md) — Offline page and text cache
 
 ## Blob Modules
-- [blob.md](blob.md) — Blob overview
-- [blob-blocks.md](blob-blocks.md) — Block model
-- [blob-c.md](blob-c.md) — Blob C API
-- [blob-cache.md](blob-cache.md) — Blob cache
-- [blob-live.md](blob-live.md) — Blob live sync
-- [blob-persistence.md](blob-persistence.md) — Blob persistence
-- [blob-store.md](blob-store.md) — Blob storage
-- [blob-window.md](blob-window.md) — Blob window
+- [online/blob.md](online/blob.md) — Blob overview
+- [online/blob-blocks.md](online/blob-blocks.md) — Block model
+- [online/blob-c.md](online/blob-c.md) — Blob C API
+- [online/blob-cache.md](online/blob-cache.md) — Blob cache
+- [online/blob-live.md](online/blob-live.md) — Blob live sync
+- [online/blob-persistence.md](online/blob-persistence.md) — Blob persistence
+- [online/blob-store.md](online/blob-store.md) — Blob storage
+- [online/blob-window.md](online/blob-window.md) — Blob window
 
 ## Domain Extensions (Unreal Engine)
 - [../ue/VerySL/README.md](../ue/VerySL/README.md) — UE plugin integration and offline blueprint/dependency queries
