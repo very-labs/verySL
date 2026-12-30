@@ -27,11 +27,16 @@ struct BootstrapFunction {
     std::string path, name, flags;
     std::vector<BootstrapProperty> parameters;
     BootstrapMetadata metadata;
+    std::string member_guid;
 };
 
 struct BootstrapEnumValue {
     std::string name, value;
     bool hidden = false;
+
+    bool selectable() const {
+        return !hidden && !name.empty() && name != "MAX" && !name.ends_with("::MAX") && !name.ends_with("_MAX");
+    }
 };
 
 struct BootstrapType {
@@ -41,6 +46,7 @@ struct BootstrapType {
     std::vector<BootstrapEnumValue> values;
     std::vector<std::string> interfaces;
     BootstrapMetadata metadata;
+    std::vector<BootstrapProperty> deprecated_fields;
 };
 
 struct BootstrapDefault {
@@ -108,6 +114,7 @@ public:
     using Visitor = std::function<bool(const Model&, size_t layer, std::string& error)>;
     bool load_files(const BootstrapLayers& files, std::string& error, const Visitor& visit);
     size_t type_count() const;
+    std::vector<const BootstrapType*> types() const;
     const BootstrapModule* build_module(std::string_view name) const;
     std::vector<const BootstrapModule*> build_modules() const;
     std::string resolve(std::string_view kind, std::string_view path) const;
@@ -115,6 +122,7 @@ public:
     std::string super_of(std::string_view path) const;
     bool is_a(std::string_view path, std::string_view base) const;
     const BootstrapProperty* find_property(std::string_view path, std::string_view name) const;
+    const BootstrapProperty* find_serialized_property(std::string_view path, std::string_view name) const;
     const BootstrapFunction* find_function(std::string_view path, std::string_view name) const;
     struct Declaration { std::string owner, name; };
     Declaration declaration(std::string_view path, std::string_view name, bool function) const;

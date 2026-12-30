@@ -1,0 +1,12 @@
+package /ue/codecs/particle_module_required
+using /ue/bootstrap/codec
+
+ParticleModuleRequiredTail : CodecSchema {
+    TargetClass = /Script/Engine.ParticleModuleRequired
+    Endian = "little"
+    DerivedData : CodecField {
+        Wire = .Custom
+        CustomOp = ue.subuv_geometry
+        When { Custom = RenderingObject, MinCustom = 8 }
+    }
+}

@@ -1,11 +1,29 @@
 package /ue/codecs/string_table
 using /ue/bootstrap/codec
 
+TableString : CodecAtom { Wire = .StrProperty }
+TableEntries : CodecAtom { Wire = .MapProperty, Key = TableString, Value = TableString }
+LocalizedString : CodecAtom {
+    Wire = .Record
+    Members { Source = TableString, DevNotes = TableString }
+}
+EditorStrings : CodecAtom { Wire = .MapProperty, Key = TableString, Value = LocalizedString }
+StringNotes : CodecAtom { Wire = .MapProperty, Key { Wire = .NameProperty }, Value = TableString }
+
 StringTableTail : CodecSchema {
     TargetClass = /Script/Engine.StringTable
     Endian = "little"
 
-    TableNamespace : CodecField { Wire = .StrProperty }
-    Entries        : CodecField { Wire = .MapProperty, Key { Wire = .StrProperty }, Value { Wire = .StrProperty } }
-    MetaCount      : CodecField { Wire = .UInt32Property, When { MinUE5 = 1008, AnyFlags = 4 } }
+    TableNamespace : CodecField { Layout = TableString, PlanWritable = true }
+    Entries : CodecField { Layout = TableEntries, PlanWritable = true, When { Custom = FortniteMainBranch, BeforeCustom = 260 } }
+    EntriesWithNotes : CodecField {
+        Layout = EditorStrings
+        PlanWritable = true
+        When { Custom = FortniteMainBranch, MinCustom = 260, NoFlags = 2147483648 }
+    }
+    FilteredEntries : CodecField {
+        Layout = TableEntries
+        When { Custom = FortniteMainBranch, MinCustom = 260, AnyFlags = 2147483648 }
+    }
+    Metadata : CodecField { Wire = .MapProperty, Key = TableString, Value = StringNotes }
 }

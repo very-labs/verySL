@@ -37,6 +37,23 @@ struct TaggedProperty {
     bool is_in_place_patchable = false;   // true ONLY for fixed-width POD/struct properties (never FString/containers)
     std::vector<u8> raw_value;            // exact serialized value bytes (for lossless roundtrip)
     std::string vsl_value;                // human-readable decoded .vsl representation
+    bool opaque_value = false;
+    bool has_opaque_children = false;
+    std::vector<PropertyTypeNode> reflected_type;
+
+    bool is_object_reference() const {
+        if (type_nodes.empty()) return false;
+        const auto& kind = type_nodes.front().name;
+        return kind == "ObjectProperty" || kind == "ClassProperty" || kind == "WeakObjectProperty" || kind == "InterfaceProperty";
+    }
+    bool is_layout_selector() const {
+        return name == "bHasStaticPermutationResource" || name == "RowStruct" || name == "RowStructPathName" ||
+               name == "SpriteCollisionDomain" || name == "CachedMeshBodySetupGuid" ||
+               name == "SourceModels" || name == "SkeletalBodySetups" || name == "BoundsBodies" || name == "BodySetup" || name == "AreaClass" ||
+               (type_nodes.size() >= 2 && type_nodes.front().name == "StructProperty" &&
+                (type_nodes[1].name == "TG_Argument" || type_nodes[1].name == "EdGraphPinType"));
+    }
+    bool can_remove() const;
 };
 
 struct TaggedPropertyBlock {
@@ -58,6 +75,14 @@ bool decode_tagged_properties(const PackageData& pkg,
 
 bool decode_struct_array(const PackageData& pkg, const TaggedProperty& prop,
                          std::vector<TaggedPropertyBlock>& elements);
+
+/// Read through the first None, without an object control byte or a copy of the trailing data.
+bool decode_struct_fields(const PackageData& pkg, std::span<const u8> bytes,
+                          TaggedPropertyBlock& out, std::string& err_out);
+
+/// Validate an edited projection against its original wire layout. Bool tags return a single 0/1 byte.
+bool encode_field_value(const PackageData& pkg, const TaggedProperty& original,
+                        const Model& edited, u32 value_id, std::vector<u8>& out, std::string& err_out);
 
 /// Encode UTF-8 text as a UE FString payload (ANSI or UTF-16LE).
 std::vector<u8> encode_fstring_bytes(std::string_view utf8);
@@ -150,13 +175,5 @@ bool remove_tagged_property(const PackageData& pkg,
                             std::vector<u8>& out_export_bytes,
                             std::string& err_out,
                             i32 array_index = 0);
-
-/// Backward-compatible alias for `decode_tagged_properties`.
-inline bool decode_ue5_tagged_properties(const PackageData& pkg,
-                                         std::span<const u8> export_bytes,
-                                         TaggedPropertyBlock& out,
-                                         std::string& err_out) {
-    return decode_tagged_properties(pkg, export_bytes, out, err_out);
-}
 
 }  // namespace vsl::ext::ue_asset

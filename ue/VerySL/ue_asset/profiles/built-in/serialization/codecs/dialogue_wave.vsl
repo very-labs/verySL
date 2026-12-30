@@ -1,0 +1,9 @@
+package /ue/codecs/dialogue_wave
+using /ue/bootstrap/codec
+
+DialogueWaveTail : CodecSchema {
+    TargetClass = /Script/Engine.DialogueWave
+    Endian = "little"
+
+    bCooked : CodecField { Wire = .Bool32 }
+}

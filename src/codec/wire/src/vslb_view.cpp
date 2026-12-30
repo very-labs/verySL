@@ -264,6 +264,14 @@ bool VslbView::verify(std::string* err_out) {
         const u32 lo = read_u32(valu_sec_, o + 4);
         if (kind == ValueKind::String) {
             if (lo >= str_count_) return fail("VALU StringId out of bounds");
+        } else if (kind == ValueKind::DataRef) {
+            if (read_u32(valu_sec_, o + 8) != 4) return fail("VALU invalid DataRef length");
+            if (!check_range(lo, 4, chld_count_, "VALU DataRef")) return false;
+            for (u32 j : {0u, 2u, 3u})
+                if (chld_word(lo + j) >= str_count_) return fail("VALU DataRef StringId out of bounds");
+            const u32 params = chld_word(lo + 1);
+            if (params > container_count_) return fail("VALU DataRef ContainerId out of bounds");
+            if (params && container_kind(params) != ContainerKind::Paren) return fail("VALU invalid DataRef parameters");
         } else if (kind == ValueKind::Ref || kind == ValueKind::Eval) {
             if (lo > ref_count_) return fail("VALU RefId out of bounds");
         } else if (kind == ValueKind::Container) {

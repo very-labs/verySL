@@ -1,0 +1,32 @@
+package /ue/codecs/texture
+using /ue/bootstrap/codec
+
+Texture2DTail : CodecSchema {
+    TargetClass = /Script/Engine.Texture2D
+    ExactClassOnly = true
+    TextureSource : CodecField { Wire = .Custom, CustomOp = ue.texture_source }
+}
+
+TextureCubeTail : CodecSchema {
+    TargetClass = /Script/Engine.TextureCube
+    ExactClassOnly = true
+    TextureSource : CodecField { Wire = .Custom, CustomOp = ue.texture_source }
+}
+
+Texture2DArrayTail : CodecSchema {
+    TargetClass = /Script/Engine.Texture2DArray
+    ExactClassOnly = true
+    TextureSource : CodecField { Wire = .Custom, CustomOp = ue.texture_source }
+}
+
+TextureCubeArrayTail : CodecSchema {
+    TargetClass = /Script/Engine.TextureCubeArray
+    ExactClassOnly = true
+    TextureSource : CodecField { Wire = .Custom, CustomOp = ue.texture_source }
+}
+
+VolumeTextureTail : CodecSchema {
+    TargetClass = /Script/Engine.VolumeTexture
+    ExactClassOnly = true
+    TextureSource : CodecField { Wire = .Custom, CustomOp = ue.texture_source }
+}

@@ -8,6 +8,7 @@
 #include "vsl/text/parser.hpp"
 #include "vsl/text/printer.hpp"
 
+#include <algorithm>
 #include <bit>
 #include <fstream>
 #include <iostream>
@@ -86,6 +87,31 @@ struct Fixture {
     }
 };
 
+void test_independent_model(const PackageData& pkg, std::span<const u8> input, bool user = false) {
+    CodecRegistry registry;
+    register_graph_pin_codec(registry, {}, PinDefaults::Verbatim);
+    std::string error;
+    require(registry.load_schema_text(R"(package /test
+GraphPins : CodecSchema {
+    TargetClass = /Script/Test.Node
+    Pins : CodecField { Wire = .Custom, CustomOp = ue.graph.pins }
+}
+UserPins : CodecSchema {
+    TargetClass = /Script/Test.User
+    Pins : CodecField { Wire = .Custom, CustomOp = ue.graph.userPins }
+}
+)", error), error);
+    CodecVersionContext ctx;
+    ctx.package = &pkg;
+    const auto target = user ? "/Script/Test.User" : "/Script/Test.Node";
+    Model model;
+    require(registry.decode_tail(target, input, ctx, model, error), error);
+    auto detached = text::parse_text(text::print_model(model));
+    std::vector<u8> bytes;
+    require(!detached.diags.has_errors() && registry.encode_tail(target, detached.model, ctx, bytes, error), error);
+    require(std::ranges::equal(bytes, input), "detached model changed pin bytes");
+}
+
 void test_fixture(bool modern) {
     Fixture f(modern);
     std::vector<GraphPin> pins;
@@ -130,6 +156,7 @@ PinsRecord : CodecSchema {
         require(decode_graph_pins(nested.pkg, bytes, pins, consumed, err) && pins.back().default_value ==
                 "((1,(X=3.75,Label=NSLOCTEXT(\"UI\",\"Hello\",\"\u65B0\u5185\u5BB9, (\\\"ok\\\")\"),Flags[2]=True)), (2,(X=2.50,Ref=Texture2D'/Game/Art/T2.T2',Flags=)))", "preserve adjacent text");
         Fixture array(true, "(01, 2)", 1);
+        test_independent_model(array.pkg, array.bytes);
         ctx.package = &array.pkg;
         require(registry.decode_tail(target, array.bytes, ctx, decoded, err), err);
         auto vsl = text::print_model(decoded);
@@ -160,6 +187,16 @@ PinsRecord : CodecSchema {
         ctx.package = &f.pkg;
     }
     require(registry.decode_tail(target, f.bytes, ctx, decoded, err), err);
+    std::vector<u8> detached;
+    require(registry.encode_tail(target, decoded, ctx, detached, err) && detached == f.bytes, err);
+    auto relocated = decoded;
+    for (const auto& e : relocated.entries) {
+        if (e.head && relocated.format_ref(e.head) == "Tooltip")
+            relocated.values[relocated.value_of_entry(e)].payload = relocated.intern_string("longer tooltip");
+    }
+    require(registry.encode_tail(target, relocated, ctx, detached, err) && detached != f.bytes &&
+            decode_graph_pins(f.pkg, detached, pins, consumed, err) && pins.back().tooltip == "longer tooltip",
+            "model edit not encoded");
     auto source = text::print_model(decoded);
     source.replace(source.find("\"42\""), 4, "\"\u4E2D\u6587😀\"");
     auto edited = text::parse_text(source);
@@ -171,6 +208,21 @@ PinsRecord : CodecSchema {
     auto saved = generated;
     require(!registry.rewrite_tail(target, f.bytes, unsupported.model, ctx, generated, err) && saved == generated, "unsupported pin edit");
     f.word(123);
+    Model with_suffix;
+    require(registry.decode_tail(target, f.bytes, ctx, with_suffix, err), err);
+    auto mixed = text::print_model(with_suffix);
+    mixed.replace(mixed.find("\"42\""), 4, "\"1234\"");
+    auto valid = text::parse_text(mixed);
+    require(!valid.diags.has_errors() && registry.rewrite_tail(target, f.bytes, valid.model, ctx, generated, err) &&
+            generated.size() > size + 4 && std::ranges::equal(std::span(generated).last(4), std::span(f.bytes).last(4)),
+            "pin edit preserves derived bytes");
+    saved = generated;
+    const auto suffix = mixed.find("DerivedTailHex = \"");
+    require(suffix != mixed.npos, "missing derived suffix");
+    mixed.replace(mixed.find('"', suffix) + 1, 8, "00000000");
+    auto invalid = text::parse_text(mixed);
+    require(!invalid.diags.has_errors() && !registry.rewrite_tail(target, f.bytes, invalid.model, ctx, generated, err) &&
+            saved == generated, "derived bytes changed alongside a valid default");
     require(decode_graph_pins(f.pkg, f.bytes, pins, consumed, err), err);
     require(consumed == size && pins.size() == 2 && pins.front().is_null, "pin boundary");
     const auto& p = pins.back();
@@ -184,6 +236,30 @@ PinsRecord : CodecSchema {
             p.default_text == "\u4E2D😀" && p.default_info.key == "Id" && p.flags == 0x21, "defaults");
     require(p.linked_to.size() == 1 && p.linked_to[0].owner == 2 && p.sub_pins.size() == 1 &&
             p.parent_pin.owner == 1 && !p.reference_pass_through.owner, "pin links");
+    f.pkg.names.push_back("Value_1");
+    test_independent_model(f.pkg, std::span(f.bytes).first(size));
+    require(encode_graph_pins(f.pkg, pins, generated, err) && std::ranges::equal(generated, std::span(f.bytes).first(size)),
+            "independent pin encoding " + err);
+    auto modified = pins;
+    modified.back().tooltip = "new tooltip";
+    modified.back().default_info.key = "NewId";
+    modified.back().linked_to.clear();
+    modified.back().reference_pass_through = p.header;
+    modified.back().flags ^= 1;
+    modified.erase(modified.begin());
+    require(encode_graph_pins(f.pkg, modified, generated, err), err);
+    std::vector<GraphPin> verified;
+    require(decode_graph_pins(f.pkg, generated, verified, consumed, err) && consumed == generated.size() && verified.size() == 1 &&
+            verified.front().tooltip == "new tooltip" && verified.front().default_info.key == "NewId" &&
+            verified.front().linked_to.empty() && verified.front().reference_pass_through == p.header &&
+            verified.front().flags == 0x20, "independent graph pin edits");
+    saved = generated;
+    modified.front().direction = 2;
+    require(!encode_graph_pins(f.pkg, modified, generated, err) && saved == generated, "invalid graph direction published");
+    modified.front().direction = 1;
+    if (modern) modified.front().friendly_info.format_payload.push_back(0);
+    else modified.front().type.single_precision = true;
+    require(!encode_graph_pins(f.pkg, modified, generated, err) && saved == generated, "lossy pin published");
     for (size_t i = 0; i < size; ++i) {
         require(!decode_graph_pins(f.pkg, std::span(f.bytes).first(i), pins, consumed, err) && !err.empty() &&
                 !consumed && pins.size() == 2, "truncation changed output");
@@ -204,6 +280,34 @@ PinsRecord : CodecSchema {
             "empty array retained stale pins");
 }
 
+void test_new_pin() {
+    Fixture f(true);
+    f.pkg.summary.package_flags |= 0x80000000u;
+    GraphPin p;
+    p.owner = 1;
+    p.pin_id = "12345678000000000000000000000000";
+    p.header = {p.owner, p.pin_id};
+    p.name = "Value_2";
+    p.type.category = "int";
+    p.type.subcategory = p.type.member_name = "None";
+    p.type.member_guid.assign(32, '0');
+    p.default_info.history = 11;
+    p.default_info.table = "OnChanged";
+    p.default_info.key = "Title";
+    p.tooltip = "A";
+    p.wire.noncanonical_strings.push_back({0, {254, 255, 255, 255, 'A', 0, 0, 0}});
+    std::vector<u8> bytes;
+    std::string error;
+    require(encode_graph_pins(f.pkg, {&p, 1}, bytes, error), error);
+    test_independent_model(f.pkg, bytes);
+    auto original = bytes;
+    p.flags = 1;
+    require(!encode_graph_pins(f.pkg, {&p, 1}, bytes, error) && bytes == original, "filtered editor flag silently lost");
+    p.flags = 0;
+    p.name = "Missing";
+    require(!encode_graph_pins(f.pkg, {&p, 1}, bytes, error) && bytes == original, "unknown name published");
+}
+
 void test_user_pins(bool modern) {
     Fixture f(modern);
     f.pkg.summary.ue4_version = modern ? 522 : 455;
@@ -221,9 +325,16 @@ void test_user_pins(bool modern) {
     std::string err;
     size_t used;
     require(decode_user_pins(f.pkg, f.bytes, pins, used, err), err);
+    test_independent_model(f.pkg, f.bytes, true);
     require(used == f.bytes.size() && pins.size() == 1 && pins[0].name == "Value" && pins[0].type.is_reference &&
             pins[0].type.category == "int" && pins[0].has_direction == modern && pins[0].direction == modern &&
             pins[0].default_value == "42", "user pin layout");
+    std::vector<u8> encoded;
+    require(encode_user_pins(f.pkg, pins, encoded, err) && encoded == f.bytes, "independent user pins " + err);
+    auto added = pins;
+    added.emplace_back(pins[0]).default_value = "123";
+    require(encode_user_pins(f.pkg, added, encoded, err) && decode_user_pins(f.pkg, encoded, added, used, err) &&
+            added.size() == 2 && added.back().default_value == "123", "add user pin");
     for (size_t i = 0; i < f.bytes.size(); ++i)
         require(!decode_user_pins(f.pkg, std::span(f.bytes).first(i), pins, used, err) && !used && pins.size() == 1,
                 "truncated user pins");
@@ -238,12 +349,46 @@ void test_user_pins(bool modern) {
     require(!decode_user_pins(f.pkg, f.bytes, pins, used, err), "oversized pin count");
 }
 
-void test_asset(const char* path, const UeAssetExtension* extension = nullptr) {
+void test_links(std::span<const u8> original, const PackageData& pkg) {
+    std::vector<std::string> errors;
+    auto graphs = extract_blueprint_graphs(pkg, errors, true);
+    if (!errors.empty()) throw std::runtime_error(errors.front());
+    for (const auto& graph : graphs) for (const auto& link : graph.links) {
+        const auto& a = graph.nodes[link.from_node].pins[link.from_pin];
+        const auto& b = graph.nodes[link.to_node].pins[link.to_pin];
+        if (link.from_node == link.to_node || a.type != b.type || a.linked_to.size() != 1 || b.linked_to.size() != 1 ||
+            ((a.flags | b.flags) & 0x22u) || a.type.category == "wildcard") continue;
+        std::vector<u8> removed, restored{42};
+        std::string err;
+        require(!rewrite_graph_link(original, b.header, a.header, false, restored, err) && restored == std::vector<u8>{42},
+                "reversed link published");
+        require(!rewrite_graph_link(original, a.header, b.header, true, restored, err), "duplicate link published");
+        require(rewrite_graph_link(original, a.header, b.header, false, removed, err), err);
+        require(original.size() == removed.size() + 48, "expected two serialized references removed");
+        require(!rewrite_graph_link(removed, a.header, b.header, false, restored, err), "absent link removed");
+        require(rewrite_graph_link(removed, a.header, b.header, true, restored, err), err);
+        PackageData checked;
+        require(read_ue_uasset(restored, checked, err) && checked.exports.size() == pkg.exports.size(), err);
+        for (size_t i = 0; i < pkg.exports.size(); ++i)
+            require(pkg.exports[i].raw_tail == checked.exports[i].raw_tail, "restored export differs");
+        std::cout << "link restored; all " << checked.exports.size() << " exports matched\n";
+        return;
+    }
+    throw std::runtime_error("no eligible link");
+}
+
+void test_asset(const char* path, const UeAssetExtension* extension = nullptr, bool links_test = false) {
     std::ifstream input(path, std::ios::binary);
     std::vector<u8> bytes{std::istreambuf_iterator<char>(input), {}};
     PackageData pkg;
     std::string err;
     require(read_package(bytes, pkg, err), err);
+    if (links_test) test_links(bytes, pkg);
+    CodecRegistry verbatim;
+    if (extension) {
+        verbatim = extension->codecs();
+        register_graph_pin_codec(verbatim, {}, PinDefaults::Verbatim);
+    }
     size_t nodes = 0, total = 0, links = 0, editable = 0, casts = 0, edits = 0, expanded = 0, nested_edits = 0;
     size_t literal_edits = 0, raw_groups = 0;
     for (const auto& exp : pkg.exports) {
@@ -259,9 +404,20 @@ void test_asset(const char* path, const UeAssetExtension* extension = nullptr) {
         size_t consumed;
         if (!decode_graph_pins(pkg, tail.subspan(tail[0] ? 20 : 4), pins, consumed, err))
             throw std::runtime_error(exp.object_name + " " + err);
+        std::vector<u8> encoded;
+        if (!encode_graph_pins(pkg, pins, encoded, err) || !std::ranges::equal(encoded, tail.subspan(tail[0] ? 20 : 4, consumed)))
+            throw std::runtime_error(exp.object_name + " independent pin encode " + err);
         ++nodes;
         if (extension) {
             const auto result = extension->codecs().read_export_tail(pkg, exp, tail);
+            const auto& s = pkg.summary;
+            CodecVersionContext ctx{s.ue4_version, s.ue5_version, s.package_flags, s.legacy_file_version, &s.custom_versions, &pkg};
+            Model standalone;
+            const auto payload = tail.subspan(tail[0] ? 20 : 4);
+            require(verbatim.decode_tail(result.target, payload, ctx, standalone, err), err);
+            auto parsed = text::parse_text(text::print_model(standalone));
+            require(!parsed.diags.has_errors() && verbatim.encode_tail(result.target, parsed.model, ctx, encoded, err), err);
+            require(std::ranges::equal(payload, encoded), cls + " detached native tail differs");
             auto data = json::Value::object({{"Digest", json::Value::string("")}});
             Model native;
             std::vector<u8> restored;
@@ -439,6 +595,7 @@ int main(int argc, char** argv) try {
         require(!decode_export_text(bad, ExportTextShape::Struct, value), "malformed export text");
     test_fixture(true);
     test_fixture(false);
+    test_new_pin();
     test_user_pins(true);
     test_user_pins(false);
     if (argc > 4 && std::string_view(argv[1]) == "--audit") {
@@ -447,6 +604,8 @@ int main(int argc, char** argv) try {
         std::string err;
         require(extension.register_into(host, err) && extension.load_files({{argv[3]}, {}, {}}, err), err);
         for (int i = 4; i < argc; ++i) test_asset(argv[i], &extension);
+    } else if (argc > 2 && std::string_view(argv[1]) == "--links") {
+        for (int i = 2; i < argc; ++i) test_asset(argv[i], nullptr, true);
     } else for (int i = 1; i < argc; ++i) test_asset(argv[i]);
     return 0;
 } catch (const std::exception& e) {

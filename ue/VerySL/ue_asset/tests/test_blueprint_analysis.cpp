@@ -28,7 +28,7 @@ void reaching() {
     }
     g.nodes[7].variable_binding.owner = "/Game/B.B_C";
     g.nodes[8].pins.emplace_back().name = "self";
-    g.nodes[11].pins[1].type.category = "exec";
+    g.nodes[11].pins[1].type.category = "Exec";
     g.links = {{0,1,1,0,true}, {1,1,2,0,true}, {2,1,3,0,true}, {3,1,6,0,true}, {1,2,6,0,true},
                {4,1,5,0,false}, {5,1,6,0,false}, {5,1,9,0,false}, {6,1,7,0,true}, {7,1,8,0,true},
                {8,1,9,0,true}, {10,1,6,0,true}, {4,1,11,0,false}, {0,1,8,3,false}, {0,1,3,0,false}};

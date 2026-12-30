@@ -24,6 +24,7 @@ struct AtomicWriteResult {
 struct AtomicBatchItem {
     std::string target_path;
     std::span<const u8> data;
+    bool archive_previous = true;
 };
 
 /// Write via sidecar temp file, rename target to backup, swap temp in, then delete or archive backup.
@@ -33,7 +34,7 @@ bool atomic_write_file(const std::string& target_path,
                        const AtomicWriteOptions& opts = {},
                        AtomicWriteResult* result_out = nullptr);
 
-/// Atomically write multiple files with full rollback if any staging, backup, or swap step fails.
+/// Stage and publish a batch, rolling back on errors. Requires exclusive access; not crash-atomic.
 bool atomic_write_batch(std::span<const AtomicBatchItem> items,
                         std::string& err_out,
                         const AtomicWriteOptions& opts = {},

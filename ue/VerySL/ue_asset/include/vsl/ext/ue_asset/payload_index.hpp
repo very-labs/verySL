@@ -2,12 +2,15 @@
 
 #include "vsl/ext/ue_asset/package.hpp"
 
+#include <array>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace vsl::ext::ue_asset {
@@ -88,9 +91,8 @@ bool parse_data_ref(std::string_view text, ParsedDataRef& out, std::string& err_
 std::string format_data_ref(const ResolvedPayload& payload, bool with_params = false);
 bool is_external_data_ref(const ParsedDataRef& ref);
 
-/// Replace a local payload inside a real UE5 `.uasset`/`.umap` FPackageTrailer
-/// with `new_raw_bytes` wrapped in an uncompressed FCompressedBuffer, updating
-/// ID (BLAKE3-160), trailer offsets/lengths, and SavedHash.
+/// Replace a local payload, refusing changes to IDs referenced by package data.
+/// Identical content retains the source compression and byte representation.
 bool replace_trailer_payload(std::span<const u8> original_bytes,
                              std::string_view locator,
                              std::span<const u8> new_raw_bytes,
@@ -106,6 +108,10 @@ std::string_view compression_method_name(u8 method);
 bool build_payload_index_from_file(const std::string& path,
                                    AssetPayloadIndex& out,
                                    std::string& err_out);
+
+bool validate_local_buffer(std::span<const u8> bytes, const ResolvedPayload& meta, std::string& error);
+bool validate_local_payload_headers(std::span<const u8> bytes, const PackageTrailerLayout& trailer,
+                                    std::string& error);
 
 bool resolve_payload(const AssetPayloadIndex& index,
                      std::string_view locator,
@@ -132,7 +138,11 @@ public:
     size_t size() const { return entries_.size(); }
 
 private:
-    std::unordered_map<std::string, AssetPayloadIndex> entries_;
+    struct Entry {
+        AssetPayloadIndex index;
+        std::array<u8, 32> directory_hash{};
+    };
+    std::unordered_map<std::string, Entry> entries_;
 };
 
 }  // namespace vsl::ext::ue_asset

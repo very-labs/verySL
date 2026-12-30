@@ -1,0 +1,11 @@
+package /ue/codecs/world_partition
+using /ue/bootstrap/codec
+
+WorldPartitionTail : CodecSchema {
+    TargetClass = /Script/Engine.WorldPartition
+    Streaming : CodecField {
+        Wire = .Custom
+        CustomOp = ue.world_partition_streaming
+        When { Custom = UE5MainStream, MinCustom = 74 }
+    }
+}

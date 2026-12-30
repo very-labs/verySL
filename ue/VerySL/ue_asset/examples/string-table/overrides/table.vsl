@@ -1,0 +1,16 @@
+package /example/strings
+
+CustomTable : CodecSchema {
+    TargetClass = /Script/Engine.StringTable
+    TableNamespace : CodecField { Layout = /ue/codecs/string_table/TableString }
+    EntriesWithNotes : CodecField {
+        Layout = /ue/codecs/string_table/EditorStrings
+        PlanWritable = true
+        When { Custom = FortniteMainBranch, MinCustom = 260, NoFlags = 2147483648 }
+    }
+    Metadata : CodecField {
+        Wire = .MapProperty
+        Key = /ue/codecs/string_table/TableString
+        Value = /ue/codecs/string_table/StringNotes
+    }
+}

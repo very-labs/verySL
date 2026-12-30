@@ -1619,7 +1619,7 @@ bool leaf_values_equal(const Model& a, u32 va, const Model& b, u32 vb) {
                 return false;
             }
             if ((da.params == 0) != (db.params == 0)) return false;
-            return !da.params;
+            return !da.params || hash_container(a, da.params) == hash_container(b, db.params);
         }
         case ValueKind::Ref:
         case ValueKind::Eval: {
@@ -1656,7 +1656,7 @@ bool is_bare_leaf_entry(const Model& m, u32 eid, u32& out_vid) {
     }
     const auto& t = m.tails[e.tail];
     if (t.kind != TailKind::Bare || t.a == kNullId) return false;
-    if (!is_leaf_value_kind(m.values[t.a].kind)) return false;
+    if (!is_leaf_value_kind(m.values[t.a].kind) || m.values[t.a].kind == ValueKind::DataRef) return false;
     out_vid = t.a;
     return true;
 }
@@ -1779,6 +1779,7 @@ private:
         if (la) {
             u32 sid = cur_slot_++;
             if (!leaf_values_equal(a_, va, b_, vb)) {
+                if (ra.kind == ValueKind::DataRef || rb.kind == ValueKind::DataRef) return false;
                 out_.changes.push_back(extract_leaf_entry(b_, sid, vb));
             }
             return true;
@@ -1941,7 +1942,7 @@ ValueDeltaEntry extract_leaf_entry(const Model& m, u32 slot_id, u32 vid) {
             out.str_val = std::string(m.str(static_cast<u32>(vr.payload)));
             break;
         case ValueKind::DataRef:
-            break;
+            throw std::runtime_error("value delta requires a structural replacement for a data reference");
         case ValueKind::Ref:
         case ValueKind::Eval: {
             u32 rid = static_cast<u32>(vr.payload);
@@ -1982,9 +1983,6 @@ void write_leaf_entry(Model& m, u32 vid, const ValueDeltaEntry& entry) {
             break;
         case ValueKind::String:
             vr.payload = m.intern_string(entry.str_val);
-            break;
-        case ValueKind::DataRef:
-            vr.payload = 0;
             break;
         case ValueKind::Ref:
         case ValueKind::Eval: {
@@ -2039,6 +2037,8 @@ std::optional<ValueDelta> try_diff_values(const Model& old_m, const Model& new_m
     }
     for (size_t i = 0; i < old_slots.size(); ++i) {
         if (!leaf_values_equal(old_m, old_slots[i], new_m, new_slots[i])) {
+            if (old_m.values[old_slots[i]].kind == ValueKind::DataRef ||
+                new_m.values[new_slots[i]].kind == ValueKind::DataRef) return std::nullopt;
             delta.changes.push_back(extract_leaf_entry(new_m, static_cast<u32>(i), new_slots[i]));
         }
     }

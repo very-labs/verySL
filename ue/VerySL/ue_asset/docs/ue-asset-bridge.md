@@ -1,21 +1,47 @@
-# UE Asset Bridge 读取进展与规划
+# UE Asset Bridge 离线读写与验证
 
-本文维护编辑器资产读取的实现状态、设计决策和下一步验收条件。更新能力时同步更新本页、[使用示例](../README.md) 和对应测试。[资产表示设计](ue-asset-representation-architecture.md) 描述长期目标。
+默认导出与重建见[资产正文与继承](ue-asset-representation-architecture.md)。需要用局部步骤编辑二进制包时，先看[资产计划与验收](asset-plans.md)和[序列化原子](codec-atoms.md)。另见[逐类型实测](offline-coverage.md)和[使用示例](../README.md)。
 
 ## 已实现的读取链路
 
 UE Asset Bridge 是 UE 包格式与 verySL Model 之间的中间层名称。目前由 Package Reader、Tagged Properties、CodecRegistry 和导出器协作实现，尚未引入同名统一 API。
 
 1. **物理布局**。独立读取编辑器包的摘要、名称表、导入导出表和序列化数据。分别记录 UE4、UE5、Licensee、CustomVersion、Flags、保存及兼容引擎版本。保存记录缺失时保留未知。安装版本不能替代逐包记录，分支与 CL 也无法认证来源。
-2. **对象与字段**。读取可识别的属性和原生尾部。导入类先匹配包限定名，再尝试短名。本包类从正索引解析。`Prefix` 缺省为 `UObjectGuid`，没有该前缀的布局显式指定 `None`。直接调用 `decode_tail` 时传入去掉前缀的负载。
-3. **资产视图**。默认 `export` 解析属性流。布局完整消费后，`NativeFields` 只收录可投影的字段。`Bytes`、包含字节块的容器和自定义 Hook 输出仅供序列化侧使用。布局拒绝或缺失时省略原生字段，保留已读出的属性。资产不导入 Codec，也不按布局名发起调用。
+2. **对象与字段**。导入类优先匹配完整目标，其次是显式注册的短名。本包类从正索引解析。提供匹配的 `--bootstrap` 时可沿反射继承链查找；`ExactClassOnly = true` 禁止把该布局用于派生类。`Prefix` 缺省为 `UObjectGuid`，没有该前缀的布局显式指定 `None`。直接调用 `decode_tail` 时传入去掉前缀的负载。
+3. **资产正文**。默认 `export` 用冒号写明父类、类型或原型，按所属对象嵌套，按真实字段类型解析引用。布局完整消费后，可显示的原生字段和 `decode_vsl` 结构化结果直接进入对象。隐藏 `Bytes`、含字节块的容器和只返回原始字符串的 Hook。布局拒绝或缺失时保留已读出的属性，不猜测余段。
+4. **语义边界**。只把实际序列化的值视为文件事实。默认值可能来自 CDO、继承、构造逻辑或项目配置。缺少证据时保留未知。包表及字段视图中，`#[Prop]` 的 `opaque` 标识值整体回退，`opaqueChildren` 标识含未展开子值，`typeFromReflection` 标识旧标签的类型由反射补全。此标记不决定写权限；有对应宿主和声明、完整解码且保持原布局的字段才可能通过[受检写回](offline-path-writes.md)。不要根据字符串外观判断是否回退。
 
 ### 序列化上下文与诊断
 
-宿主可向 `export_package_to_model` 传入独立的 `SerializationContext`。每次调用重置上下文，按导出表索引保留完整对象字节、属性错误和尾部解码结果。即使导出为空也保留索引。省略上下文时源字节仍由 `PackageData` 持有。资产视图保留包表和版本信息，属性解码器原有的未知属性占位规则独立于 Codec。
+宿主调用 `export_package_to_model` 获取未绑定的对象正文，调用 `export_package_tables` 查看原包表和版本。两者和 `export_ue_edit_model` 都可传入 `SerializationContext`，每次调用重置结果，默认按原导出表索引保留对象字节、属性错误和尾部解码结果。只需正文诊断时设置 `keep_exports = false`，避免复制对象字节。`diagnostics` 另记父函数冲突、未解码引脚、缺失端点等问题；命令行把这些提示写入标准错误，不混入正文。
 
-CLI 通过 `--serialization-view` 显式切换到 `export_serialization_model`。需要制作二进制补丁时省略 `--decode-props` 和所有布局目录参数，保留完整 `TailHex`。诊断时加 `--codecs`，成功可见 `DecodedTail`、`Schema` 和 `RawHex`，未知类型保留 `ObjectTailHex`，拒绝另附 `TailError`。属性流失败时保留 `TailHex`。资产视图和解码诊断视图均不能独立重建原包，当前重建器不会将 `NativeFields` 的修改写回原生字节。
-4. **语义边界**。只把实际序列化的值视为文件事实。默认值可能来自 CDO、继承、构造逻辑或项目配置。缺少证据时保留未知，未来投影需标注值的来源。
+`asset` 和 `resolved` 的 `using` 按包路径去重排序，顶层对象按原名排序；两者都不改变包内索引。正文中的短名不能靠 `using` 的先后顺序消除歧义。查原始 `Import` 条目和 `OuterIndex` 用 `--view package`。
+
+| `export` 参数 | 视图与用途 | 写回限制 |
+|---|---|---|
+| 默认或 `--view asset` | 按原名展示对象、关系、引脚连线与实际值 | 绑定原包，按[逐路径规则](offline-path-writes.md)改值；保留对象身份、类型元信息、类继承与连线 |
+| `--view resolved` | [沿默认对象和原型查看生效值](ue-asset-representation-architecture.md#需要计算继承值时)，按需用 `--mount /Root=Content` 指定依赖目录 | 只读，不带原包写绑定，不能作为重建或差量输入 |
+| `--view package` | 原有包表、版本、标签和可展示的 `NativeFields` | 只读，不接受为重建输入 |
+| `--view fields` | `Fields`，显示 `Properties` 和已解码的 `NativeFields`，含专用布局的输出 | 仅改已有、可逆且通过校验的字段；特殊导出、摘要及不透明数据不是可编辑值 |
+| `--view raw` | `Raw`，保留完整 `TailHex` | 仅允许可解码的定长属性等长变化，不能替换原生尾部、前缀、头部或未知区 |
+| `--view diagnostic` | 诊断。成功显示 `DecodedTail`、`Schema`、`RawHex`，未解码的余段保留 `ObjectTailHex`，拒绝附 `TailError`，无标准标签时保留 `TailHex` | 无原包绑定，不能保存。只加 `--codecs` 不会切换为诊断 |
+| `--view enum` | 从匹配的用户枚举资产提取反射声明 | 用作反射层，不是可重建资产 |
+
+### 原包写回
+
+结构化编辑用 `apply-offline`，输入是局部步骤计划，不是导出视图。它从 `--base` 或[归档基线](baseline.md)读取独立 `.uasset`，可在受支持的布局中组合属性、已有对象、图连线和原生字段编辑，完成复读后只写一个新文件。`plan` 输出的 JSON 交给编辑器插件，不是离线写包的中间格式。具体差异见[支持矩阵](asset-plans.md#两条执行路径的区别)。
+
+三种可重建视图使用 [export_ue_edit_model 和 rewrite_ue_edit_model](../include/vsl/ext/ue_asset/package_edit.hpp)。原件全部字节的 `SourceBlake3` 独立于包内 `SavedHash`。正文只在包头记录这个摘要；`Fields` 与 `Raw` 在包摘要中另有 `EditMode`。`rebuild` 必须指定 `--base`。`export` 和 `patch` 都默认选 `asset`；使用 `fields` 或 `raw` 时两端都指定同一 `--view`。导出和写回使用相同的包路径、反射及布局配置。见[命令示例](../README.md#editing-an-existing-package)。
+
+写回先按原包生成基线，只对变动的 Export 编码。不尝试旧正文的类型拼写或排序；差量须同时匹配基线与目标哈希。字段模式按原标签和布局校验；原生字段交给 `rewrite_tail`，未改的片段尽量原样保留。候选包复读并按原绑定重投影，与请求模型结构不相等即拒绝，不能把未处理的修改静默丢弃。没有编辑时直接返回原字节。不得将紧凑格式测试包的 `write_package` 或底层字节拼接函数当作真实 UE 的编辑入口。
+
+单字段路径使用 `patch-prop`，按从零开始的 Export 索引或唯一名称选对象。`--ordinal` 指定从零开始的顶层标签序号，仍须匹配属性名及所给的静态下标 `--array-index`。`--type vsl` 输入结构化值；`--allow-container-changes` 显式请求支持的容器操作。`--type layout` 要求匹配反射、现代原生标签、完整 CoreUObject 类型及相同宽度。`add-prop` 需反射声明和受支持的标量，`rm-prop` 要求标签唯一且可删除。决定余段布局的属性、跳过值、不透明值、反射补全及含回退子值的标签不得直接删除。
+
+`--type obj` 的值是有符号包索引，和 `--export` 编号不同。0 表示请求清空，负数指向已有导入，正数指向已有导出。非空目标需核对声明、静态下标、模块及类继承。嵌套硬引用还要定位到准确的成员声明，接口、类对象和弱引用分别校验。现有引用能复读，不证明跨包依赖和生成类可以自动维护。
+
+通过 [写前布局检查](../src/package/package.cpp) 后才能实际改动包。检查导出区间、脚本范围、已有 `SavedHash`、包尾与目录以及本地载荷头。重排前另核纹理、网格、地形、物理和声音描述符。旧式非空目录只原位保留。现代包尾的外部偏移属于其他文件，不能跟随本包移动。[载荷接口](../include/vsl/ext/ue_asset/payload_index.hpp)只在本包读取本地块；若旧标识出现在包尾前，不允许换标识，不能靠扫描替换来修复引用。
+
+单字段命令可传 `--dirty-manifest`，与输出包一起暂存和发布；`--history-dir` 只归档旧包。路径冲突、清单损坏或历史归档失败均阻止发布。失败时尝试恢复原件，遇到冲突不覆盖新文件。要求单写者，不能视为掉电事务。仅在隔离副本上操作，由匹配的编辑器加载、重存并复核索引与派生数据。
 
 ## 结构化布局与迁移
 
@@ -28,7 +54,7 @@ CLI 通过 `--serialization-view` 显式切换到 `export_serialization_model`�
 | 目录 | 内容与加载边界 |
 |---|---|
 | `profiles/built-in/bootstrap/` | 仅放元类型、装饰器和 Trait。业务 Codec 禁止声明 `/ue/bootstrap` 及其子包 |
-| `profiles/built-in/serialization/codecs/` | 具体资产的读布局。只向 `CodecRegistry` 注册。CLI 的 `--codecs` 指向此目录或项目专用布局目录 |
+| `profiles/built-in/serialization/codecs/` | 可组合的序列化原子与具体资产布局。只向 `CodecRegistry` 注册。CLI 的 `--codecs` 指向此目录或项目专用布局目录 |
 | `profiles/built-in/nodes/` | 图节点和业务绑定，进入宿主业务 Profile |
 | `profiles/built-in/serialization/versions/`、`profiles/built-in/serialization/generated/` | 手工维护的版本常量和生成的版本数据，独立于引导加载 |
 
@@ -46,7 +72,7 @@ CLI 通过 `--serialization-view` 显式切换到 `export_serialization_model`�
 
 | 层 | CLI | 宿主 `codec_directories` | 冲突规则 |
 |---|---|---|---|
-| 内置与新增 | `--codecs` | `additions`，宿主另自动挂载内置布局 | 项目可新增类，同一目标重复即报错 |
+| 内置与新增 | `--codecs`；扫描、解码导出、字段重建和需要布局的离线计划未传时使用内置目录 | `additions`，宿主另自动挂载内置布局 | 项目可新增类，同一目标重复即报错 |
 | 引擎分支 | `--fork-codecs` | `fork_overrides` | 只能整份替换已存在的完整目标 |
 | 项目 | `--override-codecs` | `project_overrides` | 在分支之后整份替换，同层重复即报错 |
 
@@ -68,10 +94,11 @@ UE 扩展沿用 `package /ue/...`。布局类型归属 `/ue/bootstrap/codec`，�
 
 | 场景 | 解析规则 |
 |---|---|
-| 没有 `using` 或只导入 `/ue/bootstrap/codec` | 在 Schema 和字段的类型位置，分别允许 `CodecSchema` 和 `CodecField` 简写 |
-| 文件内同名根声明 | 该短名被遮蔽，包括后置声明。显式指定 `/ue/bootstrap/codec/CodecSchema` 或 `/ue/bootstrap/codec/CodecField` |
+| 没有 `using` 或只导入 `/ue/bootstrap/codec` | 在对应类型位置允许 `CodecAtom`、`CodecSchema` 和 `CodecField` 简写 |
+| 文件内同名根声明 | 该短名被遮蔽，包括后置声明。用 `/ue/bootstrap/codec/` 前缀限定类型 |
 | 布局体内有名为 `CodecField` 的成员 | 只影响所在布局的字段类型简写，不影响兄弟布局 |
-| 导入其他包 | 独立加载器无法查询其他包导出表，要求两个类型写绝对路径，避免导入顺序决定结果 |
+| 导入其他包 | 独立加载器无法查询其他包导出表，要求类型写绝对路径，避免导入顺序决定结果 |
+| 原子引用 | 同包使用短名，跨包使用绝对路径。按层收集后展开，不从 `using` 猜测原子；覆盖层可引用已加载原子但不能改写其定义 |
 | `Wire` 槽位 | `.NameProperty` 只从 `CodecWire` 取枚举成员，也可写 `/ue/bootstrap/codec/CodecWire.NameProperty`。普通同名字段不参与枚举查找。裸名、祖先路径和其他包的枚举均拒绝 |
 | 扩展边界 | 每份文本独立作用域，不继承其他文件的导入。限定名只解决声明引用，重复 `TargetClass` 仍拒绝注册 |
 
@@ -100,6 +127,7 @@ UE 标识符采用反射系统实际给出的名称和大小写。类和结构�
 | 属性类 | `.NameProperty`、`.StrProperty` | `fname_idx`、`fstring` |
 | 属性类 | `.IntProperty`、`.ByteProperty`、`.FloatProperty` | `int32`、`uint8`、`float` |
 | 容器属性类 | `.ArrayProperty`、`.MapProperty` | `array`、`map` |
+| 连续成员 | `.Record` | 无 |
 | 脚本结构体 | `.Guid` | `fguid` |
 | Bridge 专用布局 | `.PackageIndex`、`.Bool32`、`.Bytes`、`.Custom` | `package_idx`、`bool32`、`bytes`、`custom` |
 
@@ -127,14 +155,18 @@ Example : CodecSchema {
 
 | 声明 | 加载时检查 |
 |---|---|
+| `ExactClassOnly` | 布尔值。设为 `true` 时只允许直接命中该目标，不与派生类共享 |
+| `Layout` | `CodecField` 引用一个 `CodecAtom`，与内联 `Wire` 互斥 |
+| `PlanWritable` | 仅限 `CodecField` 的布尔值，默认关闭。开启后 `NativeSet` 仍要通过[路径及身份校验](codec-atoms.md#从计划选中一个子值) |
 | 标量 | `Wire` 必须是已知枚举，禁止容器成员和 `CustomOp` |
+| `.Record` | `Members` 非空且名称唯一，按声明顺序连续排列，不增补标签、长度或对齐 |
 | `.ArrayProperty` | 必须且只能有一个 `Element` 布局 |
 | `.MapProperty` | 必须同时有 `Key` 和 `Value`，键为标量，成员顺序任意 |
 | `.Custom` | 仅允许字段顶层，必须有非空 `CustomOp`。实际 Hook 在调用时查找 |
 | `When` | 仅允许字段顶层，非空，全部条件同时满足才读取 |
 | `MinUE4`、`MinUE5`、`MinLegacy` | 32 位有符号整数下界，只有 Legacy 可为负 |
-| `AnyFlags` | 非零 32 位无符号掩码，任意一位命中即可 |
-| `Custom`、`MinCustom` | 名称或 GUID 与非负下界成对出现，版本缺失时条件不成立 |
+| `AnyFlags`、`NoFlags` | 非零 32 位无符号掩码。前者至少一位命中，后者所有位均不能命中 |
+| `Custom`、`MinCustom`、`BeforeCustom` | 名称或 GUID 搭配至少一个非负版本界限，下界含、上界不含。缺失按 -1 判断，因此仅有上界时也可命中 |
 | `HasCustom`、`MissingCustom` | 检查版本项存在或缺失，同名条件不可矛盾 |
 
 每个布局最多八层容器。字段顺序决定读序。重复成员、错误参数、重复目标和无效条件使加载失败，同一份文本不会部分注册。配置目录可重复传入 `--codecs`，各目录内递归排序加载。参考[元数据布局](../profiles/built-in/serialization/codecs/metadata.vsl)、[数组和 Hook](../profiles/built-in/serialization/codecs/blend_space_1d.vsl)、[注册校验测试](../tests/test_ue_asset.cpp)。
@@ -143,24 +175,9 @@ Example : CodecSchema {
 
 ## 真实样本基线
 
-本机 UE 5.8.4 Engine/Content 的 5,247 个资产与 14 个地图均通过包解析。55,515 个 Export 中 51,589 个通过属性流解析，共 284,073 条属性。保存记录中 3,085 个为 5.3.0，1,505 个为 5.0.0，17 个未知。官方 Cube 样本记录为 5.0.0，导出可见 `PackageLocalizationNamespace`。
+[全量实测和复跑方法](offline-coverage.md)覆盖 UE 5.8.4 安装目录的 Content 与 Plugins，共 16,507 个编辑器包。用[类型表](offline-coverage-types.csv)区分直接声明、实测派发和原包改值，用[字段表](offline-coverage-fields.csv)核对真实签名、回退、原值编码及分层实际改值。三组离线实改去重后覆盖 12,275 个包、236,768 个导出；成功批次均逆改还原。历史只扫 Content 的结果包含仅有 GUID 前缀的对象，不能直接比较未注册计数。
 
-| 非空尾部 | 完整消费 | 布局拒绝 |
-|---|---:|---:|
-| MetaData | 5,009 | 0 |
-| ObjectRedirector | 92 | 0 |
-| MaterialInstanceConstant | 65 | 61 |
-| BlendSpace1D、CurveFloat、SubUVAnimation、UserDefinedEnum 合计 | 0 | 13 |
-
-另有 46,349 个未注册尾部，包括可能仅有 GUID 标记的对象。此统计只覆盖属性流读取成功且有剩余数据的 Export。旧元数据布局仅匹配 14 个样本，按对象映射、根映射及 EditorObject 版本分支修正后匹配 5,009 个。结构化声明迁移前后全量扫描统计逐行一致。字节消费完整无法单独证明字段语义正确。
-
-复测时从仓库根目录执行以下命令，`UE_CONTENT` 指向本地引擎内容目录。
-
-```sh
-cmake --build build -j 8
-ctest --test-dir build --output-on-failure
-build/extensions/ue_asset/vsl-ue scan "$UE_CONTENT" --codecs ue/VerySL/ue_asset/profiles/built-in/serialization/codecs
-```
+`read_export_tail` 区分 `Empty`、`GuidOnly`、`Unregistered`、`Rejected`、`Decoded`。注册布局且消费全部字节不代表可以改值。实测 `CurveFloat` 的曲线键在属性内，余段只有 GUID 前缀，不再注册虚构的曲线尾部。`scan` 的 `fixed-width` 表示宽度匹配，不是写权限；反射只读、整体回退和含回退子值分别计数。
 
 ## 项目索引与更新
 
@@ -175,15 +192,15 @@ build/extensions/ue_asset/vsl-ue scan "$UE_CONTENT" --codecs ue/VerySL/ue_asset/
 | 阶段 | 交付与验收 |
 |---|---|
 | B1 扩展注册 | 在已有读取注册表上区分读取、保留未知、解析依赖、投影等能力。按模块、版本和适用范围发现冲突，明确诊断未知与不适用 |
-| B2 类型与对象身份 | ClassOracle 从本包 SuperIndex、项目索引、可选外部声明查询继承，返回是、否、未知。处理循环和越界。复用父类布局须显式授权。TypeProvider 补足缺失的 Struct 和属性类型 |
+| B2 类型与对象身份 | ClassOracle 从本包 SuperIndex、项目索引、可选外部声明查询继承，返回是、否、未知。反射层支持有界父类查找，涉及精确布局的类禁止派生复用。旧标签的类型补全只读 |
 | B3 资产依赖 | 已实现多根索引、引用来源、正反查询、闭包、循环、缺包与重定向。后续扩展更多引用来源并与编辑器交叉验证 |
-| B4 读取扩展 | 拆分属性与原生尾部扩展。按真实拒绝样本增补布局和边界条件。区分 GUID 标记与实际负载 |
-| B5 领域投影 | 优先验证 Blueprint 节点、引脚、连线及 Material 表达式、父材质、参数关系。投影共享对象身份并保留原始字段来源 |
-| B6 交叉验证 | 固定跨版本样本，分别对照包结构、字段值、引用目标与图语义，保存拒绝原因和回归样本 |
-| B7 离线写入 | 暂缓。读取验证通过不授予写入能力 |
+| B4 读取扩展 | 已区分标签、特殊入口、仅 GUID 和实际负载。继续依据未识别的结构签名和余段增加布局 |
+| B5 领域投影 | 已验证部分 Blueprint 引脚、UMG 树、Material 连接与参数写回。拓扑需专用步骤，生成类与派生数据不能按普通字段联动写入 |
+| B6 交叉验证 | 已在 UE 5.8.4 隔离工程复验 9 类的指定字段，含补丁、重建、重存和新进程复读；其他版本、分支和领域语义仍需专项验证 |
+| B7 离线写入 | 已支持原包基线重写、字段补丁、组合计划和原生字段路径写入。7 类 8 组计划结果通过独立 UE 只读复核。读取成功不授予整类保存能力 |
 
 依赖图应区分硬引用、软路径、类与父类、模板、Outer、序列化前置关系、可搜索名称和管理关系。管理关系可能依赖 Asset Manager 的外部配置。缺少证据时保持未解析状态，查询结果需说明已索引范围。
 
-未来写入要分别注册局部修改、重建、新建和迁移能力。每项能力需限定类和版本，验证名称与对象索引重映射、外部 BulkData、注册表和摘要、未知区域的偏移依赖、生成类与 CDO 一致性、跨包修改事务和失败回滚。当前不增加资产写入路径。
+离线写回不提供无基线新建、版本迁移或跨包事务。涉及外部 BulkData、未知区域中的偏移、注册表、生成类和 CDO 时需要专门核验。检测到不允许搬移的绝对偏移或旧目录时，即使只改同包的另一个对象，也会拒绝需要重排的操作。仅为[已验证的载荷布局](verified-bulk.md)提供显式重定位选项；[引用准备](offline-imports.md)也有独立的版本和类型限制。
 
 基础读取无需额外工具或引擎导出。

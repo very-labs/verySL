@@ -5,11 +5,22 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <charconv>
+#include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
+#include <span>
 #include <sstream>
+#include <string>
+#include <string_view>
+#include <system_error>
+#include <unordered_set>
+#include <utility>
+#include <vector>
 
 #ifdef _WIN32
 extern "C" __declspec(dllimport) void* __stdcall LoadLibraryA(const char* file_name);
@@ -56,10 +67,15 @@ std::string blake3_digest_hex(std::span<const u8> bytes, size_t out_len) {
 
 bool read_file_range(const std::string& path, u64 offset, size_t size,
                      std::vector<u8>& out, std::string& err_out) {
-    std::ifstream ifs(std::filesystem::path(path), std::ios::binary);
+    std::ifstream ifs(std::filesystem::path(path), std::ios::binary | std::ios::ate);
     if (!ifs) {
         err_out = "cannot open file: " + path;
         return false;
+    }
+    const std::streamoff length = ifs.tellg();
+    if (length < 0 || offset > u64(length) || size > u64(length) - offset ||
+        size > u64(std::numeric_limits<std::streamsize>::max())) {
+        err_out = "file range out of bounds"; return false;
     }
     ifs.seekg(static_cast<std::streamoff>(offset), std::ios::beg);
     if (!ifs) {
@@ -95,69 +111,74 @@ bool read_saved_hash_if_present(const std::string& path, u64 file_size, std::str
     return false;
 }
 
-bool read_trailer_from_file(const std::string& path, u64 file_size,
-                            PackageTrailerLayout& out, std::string& err_out) {
+bool read_trailer(u64 file_size, const auto& read, PackageTrailerLayout& output, std::string& err_out,
+                  blake3_hasher* directory = nullptr) {
     constexpr size_t kFooterSize = 20;
     constexpr size_t kStaticHeaderSize = 28;
     if (file_size < kFooterSize + kStaticHeaderSize) {
         err_out = "file too small for FPackageTrailer";
         return false;
     }
-    std::vector<u8> footer;
-    if (!read_file_range(path, file_size - kFooterSize, kFooterSize, footer, err_out)) return false;
+    const auto footer = read(file_size - kFooterSize, kFooterSize);
+    if (footer.size() != kFooterSize) return false;
+    if (directory) blake3_hasher_update(directory, footer.data(), footer.size());
     u64 ftag = 0, tlen = 0;
+    u32 end_tag = 0;
     std::memcpy(&ftag, footer.data(), 8);
     std::memcpy(&tlen, footer.data() + 8, 8);
-    if (ftag != 0x29BFCA045138DE76ull) {
+    std::memcpy(&end_tag, footer.data() + 16, 4);
+    if (ftag != 0x29BFCA045138DE76ull || end_tag != kUePackageMagic) {
         err_out = "no FPackageTrailer footer tag";
         return false;
     }
-    if (tlen == 0 || tlen > file_size || tlen > 16ull * 1024 * 1024) {
-        // Fallback only for huge trailers; inspect header length first.
-        if (tlen == 0 || tlen > file_size) {
-            err_out = "FPackageTrailer length out of range";
-            return false;
-        }
+    if (tlen < kFooterSize + kStaticHeaderSize || tlen > file_size || tlen > INT64_MAX) {
+        err_out = "FPackageTrailer length out of range";
+        return false;
     }
     const u64 tstart = file_size - tlen;
-    std::vector<u8> head;
-    if (!read_file_range(path, tstart, kStaticHeaderSize, head, err_out)) return false;
+    const auto head = read(tstart, kStaticHeaderSize + 1);
+    if (head.size() != kStaticHeaderSize + 1) return false;
     u64 htag = 0, plen = 0;
     u32 ver = 0, hlen = 0, num = 0;
     std::memcpy(&htag, head.data(), 8);
     std::memcpy(&ver, head.data() + 8, 4);
     std::memcpy(&hlen, head.data() + 12, 4);
     std::memcpy(&plen, head.data() + 16, 8);
-    std::memcpy(&num, head.data() + 24, 4);
+    const size_t header_size = kStaticHeaderSize + (ver == 0);
+    const u8 legacy_access = ver == 0 ? head[24] : 0;
+    std::memcpy(&num, head.data() + header_size - 4, 4);
     if (htag != 0xD1C43B2E80A5F697ull) {
         err_out = "FPackageTrailer header tag mismatch";
         return false;
     }
-    if (hlen < kStaticHeaderSize || hlen > tlen) {
-        err_out = "FPackageTrailer header length out of range";
+    if (ver > 2 || legacy_access > 2 || hlen < header_size || hlen > tlen - kFooterSize ||
+        plen != tlen - kFooterSize - hlen || num > 1'000'000) {
+        err_out = "invalid or unsupported FPackageTrailer header";
         return false;
     }
-    out = {};
+    PackageTrailerLayout out;
     out.trailer_offset = tstart;
     out.payload_segment_offset = tstart + hlen;
     out.payloads_data_length = static_cast<i64>(plen);
     out.version = static_cast<i32>(ver);
-    if (num == 0) return true;
-
     const size_t entry_size = 44u + (ver >= 2u ? 4u : 0u) + (ver >= 1u ? 1u : 0u);
-    const size_t table_bytes = hlen - kStaticHeaderSize;
+    const size_t table_bytes = hlen - header_size;
     if (table_bytes != entry_size * static_cast<size_t>(num)) {
         err_out = "FPackageTrailer lookup table size mismatch";
         return false;
     }
-    std::vector<u8> table;
-    if (!read_file_range(path, tstart + kStaticHeaderSize, table_bytes, table, err_out)) return false;
+    if (directory) blake3_hasher_update(directory, head.data(), header_size);
+    const auto table = read(tstart + header_size, table_bytes);
+    if (table.size() != table_bytes) return false;
+    if (directory && table_bytes) blake3_hasher_update(directory, table.data(), table_bytes);
+    std::unordered_set<std::string> ids;
+    std::vector<std::pair<i64, i64>> ranges;
     out.payloads.reserve(num);
     for (u32 i = 0; i < num; ++i) {
         const size_t e = static_cast<size_t>(i) * entry_size;
         TrailerPayloadRecord rec;
         rec.id_hex = bytes_to_hex(std::span<const u8>(table.data() + e, 20));
-        rec.offset_field_pos = tstart + kStaticHeaderSize + e + 20;
+        rec.offset_field_pos = tstart + header_size + e + 20;
         std::memcpy(&rec.offset_in_file, table.data() + e + 20, 8);
         std::memcpy(&rec.compressed_size, table.data() + e + 28, 8);
         std::memcpy(&rec.raw_size, table.data() + e + 36, 8);
@@ -167,9 +188,106 @@ bool read_trailer_from_file(const std::string& path, u64 file_size,
             rec.access_mode = table[e + 48];
         } else if (ver >= 1u) {
             rec.access_mode = table[e + 44];
+        } else {
+            rec.access_mode = rec.offset_in_file == -1 ? 2 : legacy_access;
+        }
+        if (rec.access_mode > 2 || rec.raw_size < 0 || rec.id_hex.find_first_not_of('0') == std::string::npos ||
+            !ids.insert(rec.id_hex).second ||
+            (rec.access_mode == 2 && (rec.offset_in_file != -1 || rec.compressed_size != -1)) ||
+            (rec.access_mode != 2 && (rec.offset_in_file < 0 || rec.compressed_size <= 0 ||
+                                      rec.offset_in_file > INT64_MAX - rec.compressed_size))) {
+            err_out = "invalid or duplicate FPackageTrailer entry"; return false;
+        }
+        if (!rec.access_mode) {
+            if (rec.offset_in_file + rec.compressed_size > out.payloads_data_length) {
+                err_out = "local payload exceeds package trailer"; return false;
+            }
+            ranges.emplace_back(rec.offset_in_file, rec.offset_in_file + rec.compressed_size);
         }
         out.payloads.push_back(std::move(rec));
     }
+    std::sort(ranges.begin(), ranges.end());
+    for (size_t i = 1; i < ranges.size(); ++i) {
+        if (ranges[i].first < ranges[i-1].second) { err_out = "overlapping local trailer payloads"; return false; }
+    }
+    output = std::move(out);
+    return true;
+}
+
+bool decimal(std::string_view text, size_t& value) {
+    if (text.empty()) return false;
+    const auto [end, ec] = std::from_chars(text.data(), text.data() + text.size(), value);
+    return ec == std::errc{} && end == text.data() + text.size();
+}
+
+bool locate(const PackageTrailerLayout& tr, std::string_view locator, size_t& index, std::string& error) {
+    if (locator.starts_with('#')) {
+        if (decimal(locator.substr(1), index) && index < tr.payloads.size()) return true;
+        error = "payload index out of range: " + std::string(locator); return false;
+    }
+    if (locator.empty() || locator.size() > 40) { error = "invalid payload id"; return false; }
+    const auto prefix = to_lower(locator);
+    index = tr.payloads.size();
+    for (size_t i = 0; i < tr.payloads.size(); ++i) {
+        if (!tr.payloads[i].id_hex.starts_with(prefix)) continue;
+        if (index < tr.payloads.size()) { error = "ambiguous payload id prefix: " + prefix; return false; }
+        index = i;
+    }
+    if (index == tr.payloads.size()) { error = "payload not found: " + prefix; return false; }
+    return true;
+}
+
+u32 header_crc(std::span<const u8> data) {
+    u32 crc = ~0u;
+    for (auto byte : data) {
+        crc ^= byte;
+        for (int i = 0; i < 8; ++i) crc = (crc >> 1) ^ ((crc & 1) ? 0xedb88320u : 0);
+    }
+    return ~crc;
+}
+
+bool buffer_header_size(std::span<const u8> bytes, const ResolvedPayload& meta, size_t& size, std::string& error) {
+    constexpr size_t fixed = kCompressedBufferHeaderSize;
+    if (meta.access_mode || bytes.size() < fixed || read_be32(bytes.data()) != kCompressedBufferMagic ||
+        meta.compressed_size < fixed || read_be64(bytes.data() + 24) != meta.compressed_size ||
+        read_be64(bytes.data() + 16) != meta.raw_size || bytes_to_hex(bytes.subspan(32, 20)) != meta.id_hex) {
+        error = "invalid FCompressedBuffer magic, identity or sizes"; return false;
+    }
+    const auto method = bytes[8], exponent = bytes[11];
+    const auto count = read_be32(bytes.data() + 12);
+    size = fixed;
+    if (!method) {
+        if (count != 1 || meta.compressed_size - fixed != meta.raw_size) {
+            error = "invalid uncompressed buffer size or count"; return false;
+        }
+    } else {
+        if ((method != 3 && method != 4) || !meta.raw_size || exponent > 30 || !count ||
+            count > (meta.compressed_size - fixed) / 4 || count > 4'194'304 ||
+            count != 1 + ((meta.raw_size - 1) >> exponent)) {
+            error = "unsupported or invalid compressed block layout"; return false;
+        }
+        size += 4 * size_t(count);
+    }
+    return true;
+}
+
+bool validate_header(std::span<const u8> bytes, const ResolvedPayload& meta, std::string& error) {
+    size_t size;
+    if (!buffer_header_size(bytes, meta, size, error)) return false;
+    if (bytes.size() < size || read_be32(bytes.data() + 4) != header_crc(bytes.subspan(8, size - 8))) {
+        error = "invalid FCompressedBuffer header CRC or truncated block table"; return false;
+    }
+    if (!bytes[8]) return true;
+    const u64 block_size = u64{1} << bytes[11];
+    u64 raw = meta.raw_size, stored = meta.compressed_size - size;
+    for (size_t p = kCompressedBufferHeaderSize; p < size; p += 4) {
+        const u32 compressed = read_be32(bytes.data() + p);
+        const u64 expected = std::min(raw, block_size);
+        if (!compressed || compressed > stored || compressed > expected) { error = "invalid compressed block size"; return false; }
+        raw -= expected;
+        stored -= compressed;
+    }
+    if (raw || stored) { error = "compressed block totals disagree with header"; return false; }
     return true;
 }
 
@@ -249,19 +367,19 @@ bool DataRefExtensionRegistry::resolve(const ParsedDataRef& ref,
         err_out = "no DataRefResolver registered for scheme '" + key + "'";
         return false;
     }
-    if (!it->second(ref, index, out, err_out)) return false;
+    std::vector<u8> candidate;
+    if (!it->second(ref, index, candidate, err_out)) return false;
     for (const auto& [k, v] : ref.params) {
         const std::string lk = to_lower(k);
         if (lk == "raw" || lk == "size") {
-            char* end = nullptr;
-            const unsigned long long expected_sz = std::strtoull(v.c_str(), &end, 10);
-            if (!end || *end != '\0') {
+            size_t expected_sz;
+            if (!decimal(v, expected_sz)) {
                 err_out = "invalid " + k + " parameter in DataRef: " + v;
                 return false;
             }
-            if (out.size() != static_cast<size_t>(expected_sz)) {
+            if (candidate.size() != expected_sz) {
                 err_out = "size mismatch (expected " + std::to_string(expected_sz) +
-                          ", got " + std::to_string(out.size()) + ")";
+                          ", got " + std::to_string(candidate.size()) + ")";
                 return false;
             }
         }
@@ -271,8 +389,9 @@ bool DataRefExtensionRegistry::resolve(const ParsedDataRef& ref,
         if (algo.empty()) {
             algo = (ref.digest_hex.size() == 40) ? "iohash" : "blake3";
         }
-        if (!verify_digest(out, algo, ref.digest_hex, err_out)) return false;
+        if (!verify_digest(candidate, algo, ref.digest_hex, err_out)) return false;
     }
+    out.swap(candidate);
     return true;
 }
 
@@ -480,6 +599,37 @@ bool is_external_data_ref(const ParsedDataRef& ref) {
     return !all_hex;
 }
 
+bool inspect_package_trailer(std::span<const u8> bytes, PackageTrailerLayout& out, std::string& error) {
+    return read_trailer(bytes.size(), [&](u64 offset, size_t size) { return bytes.subspan(offset, size); }, out, error);
+}
+
+bool validate_local_buffer(std::span<const u8> bytes, const ResolvedPayload& meta, std::string& error) {
+    if (bytes.size() != meta.compressed_size) { error = "incorrect local payload extent"; return false; }
+    if (!validate_header(bytes, meta, error)) return false;
+    if (!bytes[8] && blake3_digest_hex(bytes.subspan(kCompressedBufferHeaderSize), 32) != bytes_to_hex(bytes.subspan(32, 32))) {
+        error = "source payload hash mismatch"; return false;
+    }
+    return true;
+}
+
+bool validate_local_payload_headers(std::span<const u8> bytes, const PackageTrailerLayout& tr, std::string& error) {
+    if (tr.payload_segment_offset > bytes.size() || tr.payloads_data_length < 0 ||
+        u64(tr.payloads_data_length) > bytes.size() - tr.payload_segment_offset) {
+        error = "invalid payload data segment"; return false;
+    }
+    for (const auto& p : tr.payloads) {
+        if (p.access_mode) continue;
+        if (p.flags || p.offset_in_file < 0 || p.raw_size < 0 || p.compressed_size <= 0 ||
+            p.offset_in_file > tr.payloads_data_length || p.compressed_size > tr.payloads_data_length - p.offset_in_file) {
+            error = "unsupported or invalid local payload record"; return false;
+        }
+        const auto offset = tr.payload_segment_offset + u64(p.offset_in_file);
+        const auto buf = bytes.subspan(offset, p.compressed_size);
+        if (!validate_local_buffer(buf, {p.id_hex, offset, u64(p.compressed_size), u64(p.raw_size)}, error)) return false;
+    }
+    return true;
+}
+
 bool replace_trailer_payload(std::span<const u8> original_bytes,
                              std::string_view locator,
                              std::span<const u8> new_raw_bytes,
@@ -487,59 +637,59 @@ bool replace_trailer_payload(std::span<const u8> original_bytes,
                              std::string& new_id_hex_out,
                              std::string& err_out,
                              const PackageReadOptions& opts) {
-    PackageTrailerLayout tr;
-    if (!inspect_package_trailer(original_bytes, tr, err_out)) return false;
+    RealPackageLayout layout;
+    if (!inspect_writable_package_layout(original_bytes, layout, err_out, opts)) return false;
+    const auto& tr = layout.trailer;
+    if (!layout.has_trailer || !layout.has_payload_toc || layout.payload_toc_offset != i64(tr.trailer_offset)) {
+        err_out = "inconsistent or unsupported package trailer layout"; return false;
+    }
     if (tr.payloads.empty()) {
         err_out = "package trailer has no payloads";
         return false;
     }
 
-    size_t target_idx = tr.payloads.size();
-    if (!locator.empty() && locator.front() == '#') {
-        std::string num_str(locator.substr(1));
-        char* end = nullptr;
-        unsigned long parsed = std::strtoul(num_str.c_str(), &end, 10);
-        if (!end || *end != '\0' || parsed >= tr.payloads.size()) {
-            err_out = "payload index out of range: " + std::string(locator);
-            return false;
-        }
-        target_idx = static_cast<size_t>(parsed);
-    } else {
-        const std::string needle = to_lower(locator);
-        size_t matches = 0;
-        for (size_t i = 0; i < tr.payloads.size(); ++i) {
-            if (to_lower(tr.payloads[i].id_hex).starts_with(needle)) {
-                target_idx = i;
-                ++matches;
-            }
-        }
-        if (matches != 1) {
-            err_out = matches == 0 ? ("payload not found: " + std::string(locator))
-                                   : ("ambiguous payload id prefix: " + std::string(locator));
-            return false;
-        }
-    }
+    size_t target_idx;
+    if (!locate(tr, locator, target_idx, err_out)) return false;
 
     const auto& target = tr.payloads[target_idx];
-    if (target.access_mode != 0u) {
-        err_out = "replacing non-local trailer payload is not supported";
+    if (target.access_mode != 0u || target.flags) {
+        err_out = "replacing non-local or flagged trailer payload is not supported";
         return false;
     }
     const size_t seg_off = static_cast<size_t>(tr.payload_segment_offset);
     const size_t old_off = seg_off + static_cast<size_t>(target.offset_in_file);
     const size_t old_sz = static_cast<size_t>(target.compressed_size);
     constexpr size_t kFooterSize = 20;
-    if (old_off > original_bytes.size() - kFooterSize || old_sz > original_bytes.size() - kFooterSize - old_off) {
+    const auto limit = out_bytes.max_size() - kCompressedBufferHeaderSize;
+    if (old_off > original_bytes.size() - kFooterSize || old_sz > original_bytes.size() - kFooterSize - old_off ||
+        original_bytes.size() - old_sz > limit || new_raw_bytes.size() > limit - (original_bytes.size() - old_sz)) {
         err_out = "target payload range out of bounds";
         return false;
     }
+    const auto old = original_bytes.subspan(old_off, old_sz);
 
     blake3_hasher hasher;
     blake3_hasher_init(&hasher);
     if (!new_raw_bytes.empty()) blake3_hasher_update(&hasher, new_raw_bytes.data(), new_raw_bytes.size());
     std::array<u8, 32> raw_hash{};
     blake3_hasher_finalize(&hasher, raw_hash.data(), raw_hash.size());
-    new_id_hex_out = bytes_to_hex(std::span<const u8>(raw_hash.data(), 20));
+    std::string new_id = bytes_to_hex(std::span<const u8>(raw_hash.data(), 20));
+    if (new_id == target.id_hex) {
+        if (new_raw_bytes.size() != u64(target.raw_size) || !std::ranges::equal(old.subspan(32, 32), raw_hash)) {
+            err_out = "payload hash or size mismatch"; return false;
+        }
+        std::vector<u8> unchanged(original_bytes.begin(), original_bytes.end());
+        out_bytes.swap(unchanged);
+        new_id_hex_out.swap(new_id);
+        return true;
+    }
+    if (std::ranges::any_of(tr.payloads, [&](const auto& rec) { return rec.id_hex == new_id; })) {
+        err_out = "new payload id already exists in this trailer"; return false;
+    }
+    const auto prefix = original_bytes.first(tr.trailer_offset);
+    if (!std::ranges::search(prefix, old.subspan(32, 20)).empty()) {
+        err_out = "payload id is referenced by package data; requires a type-specific writer"; return false;
+    }
 
     std::vector<u8> fcb(kCompressedBufferHeaderSize, 0);
     fcb[0] = 0xB7; fcb[1] = 0x75; fcb[2] = 0x63; fcb[3] = 0x62;
@@ -549,9 +699,11 @@ bool replace_trailer_payload(std::span<const u8> original_bytes,
     const u64 csz = kCompressedBufferHeaderSize + rsz;
     for (int i = 0; i < 8; ++i) {
         fcb[16 + i] = static_cast<u8>((rsz >> (56 - i * 8)) & 0xFFu);
-        fcb[24 + i] = static_cast<u8>((rsz >> (56 - i * 8)) & 0xFFu);
+        fcb[24 + i] = static_cast<u8>((csz >> (56 - i * 8)) & 0xFFu);
     }
     std::memcpy(fcb.data() + 32, raw_hash.data(), 32);
+    const auto crc = header_crc(std::span(fcb).subspan(8));
+    for (int i = 0; i < 4; ++i) fcb[4 + i] = static_cast<u8>(crc >> (24 - i * 8));
     fcb.insert(fcb.end(), new_raw_bytes.begin(), new_raw_bytes.end());
 
     const i64 delta = static_cast<i64>(csz) - static_cast<i64>(old_sz);
@@ -585,19 +737,20 @@ bool replace_trailer_payload(std::span<const u8> original_bytes,
     const u64 new_tlen = static_cast<u64>(result.size() - static_cast<size_t>(tr.trailer_offset));
     std::memcpy(result.data() + new_fpos + 8, &new_tlen, 8);
 
-    RealPackageLayout layout;
-    std::string lerr;
-    if (inspect_real_package_layout(result, layout, lerr, opts) && layout.has_saved_hash) {
-        update_package_saved_hash(result, layout);
+    PackageTrailerLayout verified;
+    if (!inspect_package_trailer(result, verified, err_out) || verified.payloads.size() != tr.payloads.size() ||
+        verified.payloads[target_idx].id_hex != new_id || !update_package_saved_hash(result, layout) ||
+        !validate_header(std::span(result).subspan(old_off, csz), {new_id, old_off, csz, rsz}, err_out)) {
+        err_out = "replacement failed trailer verification"; return false;
     }
     out_bytes.swap(result);
+    new_id_hex_out.swap(new_id);
     return true;
 }
 
-bool build_payload_index_from_file(const std::string& path,
-                                   AssetPayloadIndex& out,
-                                   std::string& err_out) {
-    out = {};
+static bool build_file_index(const std::string& path, AssetPayloadIndex& output, std::string& err_out,
+                             blake3_hasher* directory) {
+    AssetPayloadIndex out;
     std::error_code ec;
     const u64 fsize = std::filesystem::file_size(std::filesystem::path(path), ec);
     if (ec) {
@@ -607,83 +760,66 @@ bool build_payload_index_from_file(const std::string& path,
     out.asset_path = path;
     out.file_size = fsize;
     read_saved_hash_if_present(path, fsize, out.saved_hash_hex);
-    if (!read_trailer_from_file(path, fsize, out.trailer, err_out)) return false;
+    std::vector<u8> scratch;
+    if (!read_trailer(fsize, [&](u64 offset, size_t size) -> std::span<const u8> {
+        if (!size || !read_file_range(path, offset, size, scratch, err_out)) return {};
+        return scratch;
+    }, out.trailer, err_out, directory)) return false;
     out.id_to_entry.reserve(out.trailer.payloads.size());
     for (size_t i = 0; i < out.trailer.payloads.size(); ++i) {
         out.id_to_entry[to_lower(out.trailer.payloads[i].id_hex)] = i;
     }
+    output = std::move(out);
     return true;
+}
+
+bool build_payload_index_from_file(const std::string& path, AssetPayloadIndex& output, std::string& err_out) {
+    return build_file_index(path, output, err_out, nullptr);
 }
 
 bool resolve_payload(const AssetPayloadIndex& index,
                      std::string_view locator,
                      ResolvedPayload& out,
                      std::string& err_out) {
-    out = {};
-    size_t idx = index.trailer.payloads.size();
-    if (!locator.empty() && locator.front() == '#') {
-        std::string num_str(locator.substr(1));
-        char* end = nullptr;
-        unsigned long parsed = std::strtoul(num_str.c_str(), &end, 10);
-        if (!end || *end != '\0' || parsed >= index.trailer.payloads.size()) {
-            err_out = "payload index out of range: " + std::string(locator);
-            return false;
+    size_t idx;
+    const auto it = locator.size() == 40 ? index.id_to_entry.find(to_lower(locator)) : index.id_to_entry.end();
+    if (it != index.id_to_entry.end()) {
+        idx = it->second;
+        if (idx >= index.trailer.payloads.size() || index.trailer.payloads[idx].id_hex != it->first) {
+            err_out = "inconsistent payload id index"; return false;
         }
-        idx = static_cast<size_t>(parsed);
-    } else {
-        const std::string needle = to_lower(locator);
-        auto it = index.id_to_entry.find(needle);
-        if (it != index.id_to_entry.end()) {
-            idx = it->second;
-        } else {
-            size_t matches = 0;
-            for (size_t i = 0; i < index.trailer.payloads.size(); ++i) {
-                if (to_lower(index.trailer.payloads[i].id_hex).starts_with(needle)) {
-                    idx = i;
-                    ++matches;
-                }
-            }
-            if (matches == 0) {
-                err_out = "payload not found: " + std::string(locator);
-                return false;
-            }
-            if (matches > 1) {
-                err_out = "ambiguous payload id prefix: " + std::string(locator);
-                return false;
-            }
-        }
-    }
-
+    } else if (!locate(index.trailer, locator, idx, err_out)) return false;
     const auto& rec = index.trailer.payloads[idx];
-    out.id_hex = rec.id_hex;
-    out.compressed_size = static_cast<u64>(rec.compressed_size);
-    out.raw_size = static_cast<u64>(rec.raw_size);
-    out.access_mode = rec.access_mode;
-    if (rec.access_mode == 2u) {
-        err_out = "virtualized payload requires external DDC/IoStore: " + rec.id_hex;
+    if (rec.access_mode) {
+        err_out = rec.access_mode == 1 ? "referenced payload belongs to another package" :
+                                         "virtualized or unknown payload requires an external resolver";
         return false;
     }
-    out.file_offset = (rec.access_mode == 1u)
-                          ? static_cast<u64>(rec.offset_in_file)
-                          : (index.trailer.payload_segment_offset + static_cast<u64>(rec.offset_in_file));
+    const auto& tr = index.trailer;
+    if (rec.raw_size < 0 || rec.offset_in_file < 0 || rec.compressed_size <= 0 ||
+        rec.offset_in_file > tr.payloads_data_length || rec.compressed_size > tr.payloads_data_length - rec.offset_in_file ||
+        tr.payload_segment_offset > index.file_size || u64(tr.payloads_data_length) > index.file_size - tr.payload_segment_offset) {
+        err_out = "invalid payload range"; return false;
+    }
+    out = {rec.id_hex, tr.payload_segment_offset + u64(rec.offset_in_file), u64(rec.compressed_size), u64(rec.raw_size)};
     return true;
 }
 
 bool read_payload_header(const std::string& path,
                          ResolvedPayload& resolved,
                          std::string& err_out) {
-    if (resolved.compressed_size < kCompressedBufferHeaderSize) {
-        err_out = "payload too small for FCompressedBuffer header";
+    if (resolved.access_mode || resolved.compressed_size < kCompressedBufferHeaderSize) {
+        err_out = "nonlocal or truncated FCompressedBuffer header";
         return false;
     }
     std::vector<u8> head;
     if (!read_file_range(path, resolved.file_offset, kCompressedBufferHeaderSize, head, err_out)) {
         return false;
     }
-    if (read_be32(head.data()) != kCompressedBufferMagic) {
-        err_out = "payload does not start with FCompressedBuffer magic";
-        return false;
-    }
+    size_t size;
+    if (!buffer_header_size(head, resolved, size, err_out) ||
+        (size > head.size() && !read_file_range(path, resolved.file_offset, size, head, err_out)) ||
+        !validate_header(head, resolved, err_out)) return false;
     resolved.compression = head[8];
     resolved.header_parsed = true;
     return true;
@@ -695,29 +831,30 @@ bool read_payload_bytes(const std::string& path,
                         std::vector<u8>& out,
                         std::string& err_out,
                         const DataRefExtensionRegistry* registry) {
+    constexpr u64 limit = 1ull << 30;
+    if (resolved.access_mode || resolved.compressed_size > limit || (!raw_compressed && resolved.raw_size > limit)) {
+        err_out = "external payload or payload exceeds in-memory limit"; return false;
+    }
     std::vector<u8> buf;
     if (!read_file_range(path, resolved.file_offset, static_cast<size_t>(resolved.compressed_size), buf, err_out)) {
         return false;
     }
+    if (!validate_header(buf, resolved, err_out)) return false;
+    const auto valid_hash = [&](std::span<const u8> raw) {
+        if (blake3_digest_hex(raw, 32) == bytes_to_hex(std::span(buf).subspan(32, 32))) return true;
+        err_out = "uncompressed payload hash mismatch"; return false;
+    };
+    if (!buf[8] && !valid_hash(std::span(buf).subspan(kCompressedBufferHeaderSize))) return false;
     if (raw_compressed) {
         out.swap(buf);
         return true;
-    }
-    if (buf.size() < kCompressedBufferHeaderSize || read_be32(buf.data()) != kCompressedBufferMagic) {
-        err_out = "payload does not start with FCompressedBuffer magic";
-        return false;
     }
     const u8 method = buf[8];
     const u8 block_exp = buf[11];
     const u32 block_count = read_be32(buf.data() + 12);
     const u64 total_raw_size = read_be64(buf.data() + 16);
     if (method == 0u) {
-        if (kCompressedBufferHeaderSize + total_raw_size > buf.size()) {
-            err_out = "truncated uncompressed FCompressedBuffer payload";
-            return false;
-        }
-        out.assign(buf.begin() + static_cast<std::ptrdiff_t>(kCompressedBufferHeaderSize),
-                   buf.begin() + static_cast<std::ptrdiff_t>(kCompressedBufferHeaderSize + total_raw_size));
+        out.assign(buf.begin() + kCompressedBufferHeaderSize, buf.end());
         return true;
     }
 
@@ -725,32 +862,30 @@ bool read_payload_bytes(const std::string& path,
     const DataRefExtensionRegistry& reg = registry ? *registry : fallback_reg;
     const std::string_view codec = compression_method_name(method);
     const size_t data_off = kCompressedBufferHeaderSize + static_cast<size_t>(block_count) * 4u;
-    if (data_off > buf.size()) {
-        err_out = "truncated FCompressedBuffer block table";
-        return false;
-    }
-    const u64 block_size = (block_exp >= 10u && block_exp <= 30u) ? (1ULL << block_exp) : total_raw_size;
-    out.resize(static_cast<size_t>(total_raw_size));
+    const u64 block_size = 1ULL << block_exp;
+    std::vector<u8> candidate;
     size_t src = data_off;
     size_t dst = 0;
     for (u32 b = 0; b < block_count; ++b) {
         const u32 comp_sz = read_be32(buf.data() + kCompressedBufferHeaderSize + static_cast<size_t>(b) * 4u);
         const size_t raw_sz = static_cast<size_t>(std::min<u64>(block_size, total_raw_size - dst));
-        if (src + comp_sz > buf.size()) {
-            err_out = "truncated compressed block in FCompressedBuffer";
-            return false;
+        if (comp_sz != raw_sz && !reg.has_decompressor(codec)) {
+            err_out = "no PayloadDecompressor registered for codec '" + std::string(codec) + "'"; return false;
         }
+        candidate.resize(dst + raw_sz);
         if (comp_sz == raw_sz) {
-            std::memcpy(out.data() + dst, buf.data() + src, raw_sz);
+            std::memcpy(candidate.data() + dst, buf.data() + src, raw_sz);
         } else if (!reg.decompress(codec,
                                    std::span<const u8>(buf.data() + src, comp_sz),
-                                   std::span<u8>(out.data() + dst, raw_sz),
+                                   std::span<u8>(candidate.data() + dst, raw_sz),
                                    err_out)) {
             return false;
         }
         src += comp_sz;
         dst += raw_sz;
     }
+    if (src != buf.size() || dst != total_raw_size || !valid_hash(candidate)) return false;
+    out.swap(candidate);
     return true;
 }
 
@@ -767,15 +902,28 @@ bool PayloadIndexCache::get_or_build(const std::string& path,
     std::string hash;
     read_saved_hash_if_present(path, fsize, hash);
     auto it = entries_.find(path);
-    if (it != entries_.end() && it->second.file_size == fsize &&
-        !hash.empty() && it->second.saved_hash_hex == hash) {
-        out = &it->second;
-        return true;
+    blake3_hasher directory;
+    if (it != entries_.end() && it->second.index.file_size == fsize && it->second.index.saved_hash_hex == hash) {
+        const auto& tr = it->second.index.trailer;
+        std::vector<u8> bytes;
+        if (!read_file_range(path, fsize - 20, 20, bytes, err_out)) return false;
+        blake3_hasher_init(&directory);
+        blake3_hasher_update(&directory, bytes.data(), bytes.size());
+        if (!read_file_range(path, tr.trailer_offset, size_t(tr.payload_segment_offset - tr.trailer_offset), bytes, err_out)) return false;
+        blake3_hasher_update(&directory, bytes.data(), bytes.size());
+        std::array<u8, 32> digest;
+        blake3_hasher_finalize(&directory, digest.data(), digest.size());
+        if (digest == it->second.directory_hash) {
+            out = &it->second.index;
+            return true;
+        }
     }
-    AssetPayloadIndex built;
-    if (!build_payload_index_from_file(path, built, err_out)) return false;
+    Entry built;
+    blake3_hasher_init(&directory);
+    if (!build_file_index(path, built.index, err_out, &directory)) return false;
+    blake3_hasher_finalize(&directory, built.directory_hash.data(), built.directory_hash.size());
     auto [pos, _] = entries_.insert_or_assign(path, std::move(built));
-    out = &pos->second;
+    out = &pos->second.index;
     return true;
 }
 

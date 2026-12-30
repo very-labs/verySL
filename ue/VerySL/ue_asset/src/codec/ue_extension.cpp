@@ -1,5 +1,6 @@
 #include "vsl/ext/ue_asset/ue_extension.hpp"
 #include "vsl/ext/ue_asset/event_graph.hpp"
+#include "vsl/ext/ue_asset/table_codec.hpp"
 #include "vsl/text/parser.hpp"
 #include "vsl/text/printer.hpp"
 
@@ -117,6 +118,7 @@ host::ExtensionMeta UeAssetExtension::meta() const {
 static void bind_codec_bases(CodecRegistry& codecs, const BootstrapRegistry& index, const GraphNodeRegistry& rules) {
     const auto reflection = std::make_shared<const BootstrapRegistry>(index);
     register_graph_pin_codec(codecs, reflection);
+    register_table_codecs(codecs);
     codecs.set_super_resolver([reflection, rules](std::string_view path) {
         auto base = reflection->super_of(path);
         if (base.empty()) {

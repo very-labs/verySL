@@ -3,7 +3,10 @@
 #include "vsl/ext/ue_asset/custom_versions.hpp"
 #include "vsl/model/arena.hpp"
 
+#include <cstddef>
 #include <cstdint>
+#include <map>
+#include <memory>
 #include <span>
 #include <string>
 #include <string_view>
@@ -67,6 +70,21 @@ struct ExportEntry {
     u64 serial_offset = 0;  // exact file offset of raw_tail in the source .uasset
 };
 
+class BootstrapRegistry;
+
+class CurveAtlasRow {
+public:
+    static std::shared_ptr<const CurveAtlasRow> read(std::span<const u8> atlas, std::span<const u8> curve, std::string& error);
+    std::string_view atlas_path() const { return atlas; }
+    std::string_view curve_path() const { return curve; }
+    i32 index() const { return slot; }
+
+private:
+    CurveAtlasRow() = default;
+    std::string atlas, curve;
+    i32 slot = -1;
+};
+
 struct PackageData {
     PackageSummary summary;
     std::vector<std::string> names;
@@ -74,16 +92,30 @@ struct PackageData {
     std::vector<ImportEntry> imports;
     std::vector<ExportEntry> exports;
     std::vector<std::string> payload_ids;
+    std::shared_ptr<const BootstrapRegistry> reflection;
+    std::string undo_source{};
+    std::shared_ptr<const CurveAtlasRow> curve_atlas_row{};
+    std::string registered_blueprint_package{};
+
+    const std::string& class_package() const {
+        return summary.folder_name == "None" ? registered_blueprint_package : summary.folder_name;
+    }
 };
+
+class PackageEditReceipt;
 
 struct PackageReadOptions {
     /// Applied only when the package is unversioned (UE4Ver==0 && UE5Ver==0 && Licensee==0).
     i32 override_ue4_version = 0;
     i32 override_ue5_version = 0;
+    std::shared_ptr<const BootstrapRegistry> reflection;
+    bool relocate_verified_bulk = false;
+    PackageEditReceipt* receipt = nullptr;
+    const PackageEditReceipt* undo = nullptr;
+    std::shared_ptr<const CurveAtlasRow> curve_atlas_row{};
 };
 
-/// Serialize a compact UE-compatible `.uasset` package container (little-endian).
-/// Preserves summary versions, CustomVersions, NameMap, ImportMap, ExportMap, and raw tails.
+/// Compact test fixture only. This is not an editor-loadable UE package writer.
 std::vector<u8> write_package(const PackageData& pkg);
 
 /// Parse a UE `.uasset` package container; auto-detects both real UE 4.x / 5.x
@@ -139,6 +171,7 @@ struct PackageTrailerLayout {
 };
 
 struct RealPackageLayout {
+    bool unversioned = false;
     u64 saved_hash_pos = 0;
     bool has_saved_hash = false;
     u64 custom_version_count_pos = 0;
@@ -162,6 +195,7 @@ struct RealPackageLayout {
     u64 asset_registry_offset_pos = 0;
     i32 asset_registry_offset = 0;
     bool has_asset_registry_offset = false;
+    bool has_registry_dependencies = false;
     u64 bulk_data_start_pos = 0;
     i64 bulk_data_start_offset = -1;
     bool has_bulk_data_start = false;
@@ -174,6 +208,18 @@ struct RealPackageLayout {
     std::vector<ExportOffsetRecord> exports;
     bool has_trailer = false;
     PackageTrailerLayout trailer;
+    u64 file_size = 0;
+    u64 import_count_pos = 0;
+    i32 import_offset = 0, export_offset = 0;
+    i32 cell_import_count = 0, cell_export_count = 0;
+    i32 soft_package_count = 0, soft_package_offset = 0, searchable_names_offset = 0;
+    u64 soft_path_count_pos = 0, soft_path_end = 0, soft_package_count_pos = 0;
+    i32 soft_path_count = 0, soft_path_offset = 0;
+    i32 thumbnail_offset = 0, hierarchy_offset = 0, hierarchy_count = 0;
+    u64 generation_name_count_pos = 0;
+    i32 world_tile_offset = 0, preload_count = 0, preload_offset = 0;
+    u64 package_flags_pos = 0, gatherable_text_count_pos = 0;
+    i32 gatherable_text_count = 0, gatherable_text_offset = 0;
 };
 
 struct ExportRewrite {
@@ -182,6 +228,33 @@ struct ExportRewrite {
     bool update_script_offsets = false;
     u64 script_start_offset = 0;
     u64 script_end_offset = 0;
+    std::vector<std::string> new_names{};
+    std::string undo_source{};
+    bool append_null_path = false;
+    std::size_t removed_ordinal = std::string_view::npos;
+    i32 row_structure = 0;
+    i32 physics_body_count = -1;
+    i32 notify_object = 0;
+    std::vector<ExportRewrite> linked_exports{};
+};
+
+class PackageEditReceipt {
+public:
+    bool reverses(const PackageData&, const ExportRewrite&) const;
+    bool removed_property(std::size_t& index, std::size_t& ordinal) const;
+
+private:
+    friend bool rewrite_ue_uasset_exports(std::span<const u8>, std::span<const ExportRewrite>,
+                                         std::vector<u8>&, std::string&, const PackageReadOptions&, PackageData*);
+    struct Change { std::string before, after; };
+    std::map<std::size_t, Change> exports;
+    Change package;
+    std::size_t removed_ordinal = std::string_view::npos;
+    bool added_null_path = false;
+    i64 directory_bias = 0;
+    u64 name_end = 0;
+    i32 names = 0, referenced = 0, generation = 0;
+    i32 row_referenced = -1;
 };
 
 bool inspect_real_package_layout(std::span<const u8> bytes,
@@ -189,17 +262,22 @@ bool inspect_real_package_layout(std::span<const u8> bytes,
                                  std::string& err_out,
                                  const PackageReadOptions& opts = {});
 
+bool inspect_writable_package_layout(std::span<const u8> bytes, RealPackageLayout& layout_out,
+                                     std::string& err_out, const PackageReadOptions& opts = {});
+
 bool inspect_package_trailer(std::span<const u8> bytes,
                              PackageTrailerLayout& trailer_out,
                              std::string& err_out);
 
 bool update_package_saved_hash(std::span<u8> bytes, const RealPackageLayout& layout);
 
+/// comparison_only is the verified re-read with relocated pointers normalized to the input, not a new write baseline.
 bool rewrite_ue_uasset_exports(std::span<const u8> original_bytes,
                                std::span<const ExportRewrite> edits,
                                std::vector<u8>& out_bytes,
                                std::string& err_out,
-                               const PackageReadOptions& opts = {});
+                               const PackageReadOptions& opts = {},
+                               PackageData* comparison_only = nullptr);
 
 /// Append unique names to a real UE `.uasset` NameMap, shift header/export offsets, and update SavedHash.
 bool append_ue_uasset_names(std::span<const u8> original_bytes,
@@ -209,6 +287,57 @@ bool append_ue_uasset_names(std::span<const u8> original_bytes,
                             std::string& err_out,
                             const PackageReadOptions& opts = {});
 
+/// Prepare tables only. Both import indices are negative FPackageIndex values; export_index is zero-based.
+bool ensure_ue_uasset_import(std::span<const u8> source, size_t export_index, i32 old_index,
+                             std::string_view target_path, std::span<const u8> target_package,
+                             std::vector<u8>& out, i32& new_index, std::string& error);
+
+enum class ReferenceUse { Game, EditorOnly };
+
+class PackageImportReceipt {
+public:
+    bool restore(std::span<const u8> prepared, std::vector<u8>& out, std::string& error) const;
+
+private:
+    friend bool prepare_ue_reference_import(std::span<const u8>, size_t, std::string_view, std::span<const u8>,
+                                             std::vector<u8>&, i32&, PackageImportReceipt&, std::string&, const PackageReadOptions&, ReferenceUse);
+    std::string before, after;
+    size_t owner = 0;
+    u64 name_end = 0;
+    i32 imports = 0, names = 0, generation = 0, referenced = 0;
+    u32 last_word = 0;
+    bool relocated = false;
+    i64 directory_bias = 0;
+};
+
+bool prepare_ue_reference_import(std::span<const u8> source, size_t export_index, std::string_view path,
+                                 std::span<const u8> target_package, std::vector<u8>& out, i32& new_index,
+                                 PackageImportReceipt& receipt, std::string& error, const PackageReadOptions& opts = {},
+                                 ReferenceUse use = ReferenceUse::Game);
+
+struct SoftAssetPath {
+    size_t export_index, ordinal;
+    std::string_view current, target;
+    std::span<const u8> target_package;
+};
+
+class PackageSoftPathReceipt {
+public:
+    bool restore(std::span<const u8> prepared, std::vector<u8>& out, std::string& error) const;
+
+private:
+    friend bool prepare_ue_soft_asset_path(std::span<const u8>, const SoftAssetPath&, std::vector<u8>&,
+                                           PackageSoftPathReceipt&, std::string&, const PackageReadOptions&);
+    std::string before, after;
+    size_t owner = 0;
+    u64 name_end = 0;
+    i32 names = 0, generation = 0, referenced = 0;
+    u32 last_word = 0;
+};
+
+bool prepare_ue_soft_asset_path(std::span<const u8> source, const SoftAssetPath& path, std::vector<u8>& out,
+                                PackageSoftPathReceipt& receipt, std::string& error, const PackageReadOptions& opts = {});
+
 /// Set or insert a CustomVersion entry (e.g. `FVerySLObjectVersion` metadata) and update offsets/SavedHash.
 bool set_ue_uasset_custom_version(std::span<const u8> original_bytes,
                                   std::string_view guid_or_name,
@@ -217,28 +346,36 @@ bool set_ue_uasset_custom_version(std::span<const u8> original_bytes,
                                   std::string& err_out,
                                   const PackageReadOptions& opts = {});
 
-/// Backward-compatible alias for `read_ue_uasset`.
-inline bool read_ue5_uasset(std::span<const u8> bytes, PackageData& out, std::string& err_out,
-                            const PackageReadOptions& opts = {}) {
-    return read_ue_uasset(bytes, out, err_out, opts);
-}
-
 class CodecRegistry;
 
 struct SerializationContext;
-/// Asset view. Optional diagnostics and raw bytes live outside the model.
+/// Object declarations without a write binding. An empty path selects the saved package name.
 Model export_package_to_model(const PackageData& pkg,
-                              std::string_view vsl_package_path,
+                              std::string_view vsl_package_path = {},
                               bool decode_properties = true,
                               const CodecRegistry* codecs = nullptr,
                               SerializationContext* context = nullptr);
+
+bool lower_asset_inheritance(const Model& asset, Model& lowered, std::string& error);
+
+struct ResolvedAsset {
+    Model model;
+    std::map<std::string, std::string> inherited_from;
+    std::vector<std::string> diagnostics;
+};
+
+bool resolve_asset(const Model& asset, std::span<const Model* const> dependencies,
+                   ResolvedAsset& result, std::string& error);
+
+/// The legacy package, import and export table view, without a write binding.
+Model export_package_tables(const PackageData&, std::string_view path, bool decode_properties = true,
+                            const CodecRegistry* codecs = nullptr, SerializationContext* context = nullptr);
 
 /// Internal serialization view for binary patches and corpus diagnostics.
 Model export_serialization_model(const PackageData& pkg, std::string_view path,
                                  bool decode_properties = false, const CodecRegistry* codecs = nullptr);
 
-/// Rebuild PackageData from an L0 Model. When `incremental_base` is provided, exports whose
-/// TailHex was not modified reuse the base raw bytes verbatim.
+/// Rebuild a compact fixture. Real packages require rewrite_ue_edit_model and the original file.
 bool rebuild_package_from_model(const Model& m,
                                 PackageData& out,
                                 std::string& err_out,

@@ -2,17 +2,21 @@
 #include "VerySLBootstrapDomains.h"
 
 #include "Components/PanelWidget.h"
+#include "Engine/Blueprint.h"
+#include "Engine/BlueprintGeneratedClass.h"
 #include "HAL/FileManager.h"
 #include "Materials/MaterialAttributeDefinitionMap.h"
 #include "Materials/MaterialExpression.h"
 #include "Misc/EngineVersion.h"
 #include "Misc/FileHelper.h"
+#include "Misc/PackageName.h"
 #include "Misc/Paths.h"
 #include "Serialization/MemoryWriter.h"
 #include "UObject/CoreRedirects.h"
 #include "UObject/Package.h"
 #include "UObject/PropertyOptional.h"
 #include "UObject/StructOnScope.h"
+#include "UObject/UObjectGlobals.h"
 #include "UObject/UObjectIterator.h"
 #include "UObject/UnrealType.h"
 
@@ -89,6 +93,9 @@ void Property(FString& Out, const FProperty* P, const UFunction* Owner = nullptr
     else if (auto* Delegate = CastField<FDelegateProperty>(P)) Target = Delegate->SignatureFunction;
     else if (auto* Multi = CastField<FMulticastDelegateProperty>(P)) Target = Multi->SignatureFunction;
     if (Target) Out += TEXT(", Target = ") + Quote(Target->GetPathName());
+    for (const TCHAR* Key : { TEXT("AllowedClasses"), TEXT("DisallowedClasses"), TEXT("ExactClass"), TEXT("MustImplement"),
+        TEXT("GetAllowedClasses"), TEXT("GetDisallowedClasses"), TEXT("RequiredAssetDataTags"), TEXT("DisallowedAssetDataTags") })
+        if (P->HasMetaData(Key)) Out += TEXT(", ") + FString(Key) + TEXT(" = ") + Quote(P->GetMetaData(Key));
     Metadata(Out, P);
     Out += TEXT(" }");
 }
@@ -103,6 +110,17 @@ void Fields(FString& Out, const UStruct* Struct, const UFunction* Function = nul
         Property(Out, *It, Function);
     }
     Out += TEXT("]");
+    if (Function) return;
+    bool bAny = false;
+    for (TFieldIterator<FProperty> It(Struct, EFieldIterationFlags::IncludeDeprecated); It; ++It)
+    {
+        if (!It->HasAnyPropertyFlags(CPF_Deprecated) || It->HasAnyPropertyFlags(CPF_SkipSerialization)) continue;
+        if (!bAny) Out += TEXT(", DeprecatedFields = [");
+        bAny = true;
+        Out += TEXT("\n            ");
+        Property(Out, *It);
+    }
+    if (bAny) Out += TEXT("]");
 }
 
 void FunctionRecord(FString& Out, const UFunction* Fn)
@@ -437,6 +455,13 @@ void Record(FString& Out, const UField* Field)
             for (const UFunction* Fn : Functions)
             {
                 Out += TEXT("\n        { Name = ") + Quote(Fn->GetName()) + TEXT(", Path = ") + Quote(Fn->GetPathName());
+                if (Class->HasAnyClassFlags(CLASS_CompiledFromBlueprint) && Fn->HasAllFunctionFlags(FUNC_Delegate | FUNC_Public))
+                {
+                    FGuid Guid;
+                    if (UBlueprint::GetGuidFromClassByFieldName<UFunction>(Class, Fn->GetFName(), Guid) && Guid.IsValid() &&
+                        UBlueprint::GetFieldNameFromClassByGuid<UFunction>(Class, Guid) == Fn->GetFName())
+                        Out += TEXT(", MemberGuid = ") + Quote(Guid.ToString(EGuidFormats::Digits));
+                }
                 FunctionRecord(Out, Fn);
                 Out += TEXT(" }");
             }
@@ -444,6 +469,66 @@ void Record(FString& Out, const UField* Field)
         }
     }
     Out += TEXT(" }");
+}
+
+int32 SaveSnapshot(FString Output, const FString& Text)
+{
+    Output = FPaths::ConvertRelativePathToFull(Output);
+    IFileManager& Files = IFileManager::Get();
+    const FString Dir = FPaths::GetPath(Output);
+    Files.MakeDirectory(*Dir, true);
+    const FString Temp = FPaths::CreateTempFilename(*Dir, TEXT("vsl"));
+    if (!FFileHelper::SaveStringToFile(Text, *Temp, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM) || !Files.Move(*Output, *Temp))
+    {
+        Files.Delete(*Temp);
+        UE_LOG(LogTemp, Error, TEXT("Cannot write %s"), *Output);
+        return 3;
+    }
+    return 0;
+}
+
+int32 GeneratedClasses(const FString& List, const FString& Output)
+{
+    TArray<FString> Paths;
+    if (!FFileHelper::LoadFileToStringArray(Paths, *List) || Paths.IsEmpty()) return 1;
+    TSet<FString> Seen;
+    TArray<FString> Records;
+    for (FString& Path : Paths)
+    {
+        Path.TrimStartAndEndInline();
+        if (!FPackageName::IsValidObjectPath(Path) || !Path.EndsWith(TEXT("_C")) || Path.Contains(TEXT(":")) || Path.StartsWith(TEXT("/Script/")))
+        {
+            UE_LOG(LogTemp, Error, TEXT("Expected a mounted generated class path: %s"), *Path);
+            return 1;
+        }
+        UClass* Class = LoadClass<UObject>(nullptr, *Path);
+        if (!Class || !Cast<UBlueprintGeneratedClass>(Class) || !Class->GetPathName().Equals(Path, ESearchCase::CaseSensitive))
+        {
+            UE_LOG(LogTemp, Error, TEXT("Cannot resolve generated class %s"), *Path);
+            return 2;
+        }
+        for (; Class && Cast<UBlueprintGeneratedClass>(Class); Class = Class->GetSuperClass())
+        {
+            if (Seen.Contains(Class->GetPathName())) break;
+            if (Class->GetOuter() != Class->GetOutermost() || !Class->HasAnyFlags(RF_Public) || Class->HasAnyFlags(RF_Transient) ||
+                Class->HasAnyClassFlags(CLASS_NewerVersionExists | CLASS_Native) || !Class->HasAnyClassFlags(CLASS_CompiledFromBlueprint)) return 2;
+            Seen.Add(Class->GetPathName());
+            Record(Records.AddDefaulted_GetRef(), Class);
+            for (TFieldIterator<FStructProperty> It(Class, EFieldIterationFlags::None); It; ++It)
+            {
+                const UScriptStruct* Struct = It->Struct;
+                if (!Struct || Struct->GetOuter() != Class || Seen.Contains(Struct->GetPathName())) continue;
+                Seen.Add(Struct->GetPathName());
+                Record(Records.AddDefaulted_GetRef(), Struct);
+            }
+        }
+    }
+    Records.Sort();
+    FString Text = TEXT("package /ue/reflection\n\nSnapshot : /ue/bootstrap/reflection/UEReflection {\n  Version = 4\n  Engine = ");
+    Text += Quote(FEngineVersion::Current().ToString()) + TEXT("\n  Types = [");
+    for (const FString& Row : Records) Text += Row;
+    Text += TEXT("\n  ]\n}\n");
+    return SaveSnapshot(Output, Text);
 }
 }
 
@@ -458,8 +543,14 @@ int32 UVerySLBootstrapCommandlet::Main(const FString& Params)
     FString Output, Filter;
     if (!FParse::Value(*Params, TEXT("Out="), Output) || !Output.EndsWith(TEXT(".vsl")))
     {
-        UE_LOG(LogTemp, Error, TEXT("Expected -Out=<file.vsl> [-Modules=CoreUObject+Engine]"));
+        UE_LOG(LogTemp, Error, TEXT("Expected -Out=<file.vsl> [-Modules=CoreUObject+Engine | -GeneratedClasses=<list>]"));
         return 1;
+    }
+    FString List;
+    if (FParse::Value(*Params, TEXT("GeneratedClasses="), List))
+    {
+        if (FParse::Value(*Params, TEXT("Modules="), Filter)) return 1;
+        return GeneratedClasses(List, Output);
     }
     TArray<FString> Modules;
     if (FParse::Value(*Params, TEXT("Modules="), Filter))
@@ -549,17 +640,7 @@ int32 UVerySLBootstrapCommandlet::Main(const FString& Params)
     Text += TEXT("\n  ]");
     if (!VerySLCollectBootstrapDomains(Text, {Types, Seen, FParse::Param(*Params, TEXT("ProbeK2")), bIncludeConfig})) return 4;
     Text += TEXT("\n}\n");
-    Output = FPaths::ConvertRelativePathToFull(Output);
-    IFileManager& Files = IFileManager::Get();
-    const FString Dir = FPaths::GetPath(Output);
-    Files.MakeDirectory(*Dir, true);
-    const FString Temp = FPaths::CreateTempFilename(*Dir, TEXT("vsl"));
-    if (!FFileHelper::SaveStringToFile(Text, *Temp, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM) || !Files.Move(*Output, *Temp))
-    {
-        Files.Delete(*Temp);
-        UE_LOG(LogTemp, Error, TEXT("Cannot write %s"), *Output);
-        return 3;
-    }
+    if (int32 Code = SaveSnapshot(Output, Text)) return Code;
     UE_LOG(LogTemp, Display, TEXT("VerySL bootstrap: %d types in %d modules -> %s"), Types.Num(), Seen.Num(), *Output);
     return 0;
 }

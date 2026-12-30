@@ -1,0 +1,9 @@
+package /ue/codecs/pose_asset
+using /ue/bootstrap/codec
+
+PoseAssetTail : CodecSchema {
+    TargetClass = /Script/Engine.PoseAsset
+    Endian = "little"
+
+    SkeletonGuid : CodecField { Wire = .Guid, When { MinUE4 = 338 } }
+}

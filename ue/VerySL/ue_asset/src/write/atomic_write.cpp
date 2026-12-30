@@ -4,10 +4,15 @@
 #include <atomic>
 #include <cctype>
 #include <chrono>
+#include <cstddef>
 #include <filesystem>
 #include <fstream>
+#include <span>
+#include <string>
+#include <string_view>
 #include <system_error>
-#include <unordered_set>
+#include <utility>
+#include <vector>
 
 namespace vsl::ext::ue_asset {
 namespace {
@@ -18,9 +23,9 @@ std::atomic<u64> g_write_seq{0};
 
 std::string make_stamp() {
     const auto now = std::chrono::system_clock::now().time_since_epoch();
-    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now).count();
+    const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(now).count();
     const u64 seq = ++g_write_seq;
-    return std::to_string(ms) + "-" + std::to_string(seq);
+    return std::to_string(ns) + "-" + std::to_string(seq);
 }
 
 fs::path sidecar_path(const fs::path& target,
@@ -49,8 +54,9 @@ void prune_history_for_asset(const fs::path& dir,
     const std::string ext = target.extension().string();
     std::vector<fs::path> matches;
     std::error_code ec;
-    for (const auto& entry : fs::directory_iterator(dir, ec)) {
-        if (!entry.is_regular_file(ec)) continue;
+    for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+        const auto& entry = *it;
+        if (!fs::is_regular_file(entry.symlink_status(ec))) continue;
         const std::string name = entry.path().filename().string();
         if (name.size() <= prefix.size() + ext.size()) continue;
         if (name.compare(0, prefix.size(), prefix) != 0) continue;
@@ -60,7 +66,7 @@ void prune_history_for_asset(const fs::path& dir,
         if (!is_history_stamp(mid)) continue;
         matches.push_back(entry.path());
     }
-    if (matches.size() <= max_keep) return;
+    if (ec || matches.size() <= max_keep) return;
 
     auto sort_key = [](const fs::path& p) {
         std::error_code t_ec;
@@ -92,36 +98,18 @@ void prune_history_for_asset(const fs::path& dir,
     }
 }
 
-bool move_to_history(const fs::path& backup,
-                     const fs::path& target,
-                     const std::string& history_dir,
-                     const std::string& stamp,
-                     size_t max_keep,
-                     std::string& out_path,
-                     std::string& err_out) {
+bool regular_or_missing(const fs::path& path, bool& existing, std::string& error) {
     std::error_code ec;
-    const fs::path dir(history_dir);
-    fs::create_directories(dir, ec);
-    if (ec) {
-        err_out = "failed to create history directory '" + history_dir + "': " + ec.message();
-        return false;
-    }
-    const std::string archive_name = target.stem().string() + "-" + stamp + target.extension().string();
-    const fs::path dest = dir / archive_name;
-    fs::rename(backup, dest, ec);
-    if (ec) {
-        ec.clear();
-        fs::copy_file(backup, dest, fs::copy_options::overwrite_existing, ec);
-        if (ec) {
-            err_out = "failed to archive backup to '" + dest.string() + "': " + ec.message();
-            return false;
-        }
-        std::error_code rm_ec;
-        fs::remove(backup, rm_ec);
-    }
-    out_path = dest.string();
-    prune_history_for_asset(dir, target, max_keep);
-    return true;
+    const auto status = fs::symlink_status(path, ec);
+    existing = fs::is_regular_file(status);
+    if (existing || status.type() == fs::file_type::not_found) return true;
+    error = "expected regular file or missing target: " + path.string();
+    if (ec) error += ": " + ec.message();
+    return false;
+}
+
+bool contains_path(const fs::path& root, const fs::path& path) {
+    return std::mismatch(root.begin(), root.end(), path.begin(), path.end()).first == root.end();
 }
 
 bool write_temp_file(const fs::path& temp, std::span<const u8> data, std::string& err_out) {
@@ -160,67 +148,85 @@ bool atomic_write_batch(std::span<const AtomicBatchItem> items,
                         std::vector<AtomicWriteResult>* results_out) {
     if (results_out) results_out->clear();
     if (items.empty()) return true;
+    if (opts.history_dir.find('\0') != std::string::npos || opts.temp_suffix.find('\0') != std::string::npos ||
+        opts.backup_suffix.find('\0') != std::string::npos || opts.temp_suffix.find_first_of("/\\") != std::string::npos ||
+        opts.backup_suffix.find_first_of("/\\") != std::string::npos) {
+        err_out = "invalid sidecar suffix"; return false;
+    }
 
     struct Stage {
         fs::path target;
+        fs::path directory;
         fs::path temp;
         fs::path backup;
+        fs::path archive;
         std::string stamp;
         bool had_existing = false;
-        bool temp_written = false;
+        bool reserved = false;
         bool backed_up = false;
         bool swapped = false;
     };
 
     std::vector<Stage> stages;
     stages.reserve(items.size());
-    std::unordered_set<std::string> seen;
-    seen.reserve(items.size());
+    std::error_code ec;
+    fs::path history;
+    if (!opts.history_dir.empty()) {
+        history = fs::absolute(opts.history_dir, ec);
+        if (!ec) history = fs::weakly_canonical(history, ec);
+        if (ec) { err_out = "invalid history directory: " + ec.message(); return false; }
+    }
 
     for (const auto& item : items) {
-        if (item.target_path.empty()) {
-            err_out = "target path is empty";
-            return false;
-        }
+        if (item.target_path.find('\0') != std::string::npos) { err_out = "invalid file target"; return false; }
         const fs::path target(item.target_path);
-        const std::string key = target.lexically_normal().string();
-        if (!seen.insert(key).second) {
-            err_out = "duplicate target path in atomic batch: " + item.target_path;
-            return false;
+        if (target.filename().empty() || target.filename() == "." || target.filename() == "..") {
+            err_out = "invalid file target: " + item.target_path; return false;
         }
         Stage st;
-        st.target = target;
+        if (!regular_or_missing(target, st.had_existing, err_out)) return false;
+        st.target = fs::absolute(target, ec);
+        if (!ec) st.target = fs::weakly_canonical(st.target, ec);
+        if (ec) { err_out = "invalid target path: " + ec.message(); return false; }
+        for (const auto& earlier : stages) {
+            if (contains_path(earlier.target, st.target) || contains_path(st.target, earlier.target) ||
+                (st.had_existing && earlier.had_existing && fs::equivalent(earlier.target, st.target, ec)) || ec) {
+                err_out = "duplicate or conflicting target path in atomic batch: " + item.target_path; return false;
+            }
+        }
+        if (!history.empty() && (contains_path(st.target, history) ||
+            (opts.max_history_per_asset && st.target.parent_path() == history))) {
+            err_out = "history directory conflicts with output: " + item.target_path; return false;
+        }
         st.stamp = make_stamp();
-        st.temp = sidecar_path(target, opts.temp_suffix, st.stamp);
+        st.directory = sidecar_path(st.target, opts.temp_suffix, st.stamp);
+        st.temp = st.directory / "pending";
+        st.backup = st.directory / ("original" + opts.backup_suffix);
         stages.push_back(std::move(st));
     }
 
     auto cleanup_temps = [&]() {
         for (const auto& st : stages) {
-            if (st.temp_written && !st.swapped) {
-                std::error_code rm_ec;
-                fs::remove(st.temp, rm_ec);
-            }
+            if (!st.reserved) continue;
+            std::error_code rm_ec;
+            fs::remove(st.temp, rm_ec);
+            fs::remove(st.directory, rm_ec);
         }
     };
     auto rollback_all = [&]() {
         for (auto it = stages.rbegin(); it != stages.rend(); ++it) {
             std::error_code rb_ec;
-            if (it->swapped) {
-                if (it->had_existing) {
-                    fs::rename(it->target, it->temp, rb_ec);
-                    rb_ec.clear();
-                    fs::rename(it->backup, it->target, rb_ec);
-                    rb_ec.clear();
-                    fs::remove(it->temp, rb_ec);
-                } else {
-                    fs::remove(it->target, rb_ec);
-                }
-                it->swapped = false;
-                it->backed_up = false;
-            } else if (it->backed_up) {
-                fs::rename(it->backup, it->target, rb_ec);
-                it->backed_up = false;
+            if (it->swapped) fs::rename(it->target, it->temp, rb_ec);
+            if (!rb_ec && it->backed_up) {
+                const auto current = fs::symlink_status(it->target, rb_ec);
+                if (current.type() == fs::file_type::not_found) fs::rename(it->backup, it->target, rb_ec);
+                else if (!rb_ec) rb_ec = std::make_error_code(std::errc::file_exists);
+            }
+            if (rb_ec) {
+                err_out += "; rollback failed for " + it->target.string() + ": " + rb_ec.message();
+                if (it->backed_up) err_out += "; original retained at " + it->backup.string();
+            } else if (!it->archive.empty()) {
+                fs::remove(it->archive, rb_ec);
             }
         }
         cleanup_temps();
@@ -229,7 +235,6 @@ bool atomic_write_batch(std::span<const AtomicBatchItem> items,
     // Phase 1: Stage all sidecar temp files.
     for (size_t i = 0; i < items.size(); ++i) {
         auto& st = stages[i];
-        std::error_code ec;
         if (st.target.has_parent_path()) {
             fs::create_directories(st.target.parent_path(), ec);
             if (ec) {
@@ -238,21 +243,24 @@ bool atomic_write_batch(std::span<const AtomicBatchItem> items,
                 return false;
             }
         }
+        if (!fs::create_directory(st.directory, ec)) {
+            err_out = "cannot reserve output sidecar: " + st.directory.string(); cleanup_temps(); return false;
+        }
+        st.reserved = true;
         if (!write_temp_file(st.temp, items[i].data, err_out)) {
             cleanup_temps();
             return false;
         }
-        st.temp_written = true;
     }
 
-    // Phase 2: Move every existing target to its backup name.
+    // Archive before publishing; keep a local rollback copy until every swap succeeds.
     for (size_t i = 0; i < items.size(); ++i) {
         auto& st = stages[i];
-        std::error_code ec;
-        st.had_existing = fs::exists(st.target, ec);
+        bool exists;
+        if (!regular_or_missing(st.target, exists, err_out) || exists != st.had_existing) {
+            err_out = "output changed during staging: " + st.target.string(); rollback_all(); return false;
+        }
         if (!st.had_existing) continue;
-        st.backup = sidecar_path(st.target, opts.backup_suffix, st.stamp);
-        ec.clear();
         fs::rename(st.target, st.backup, ec);
         if (ec) {
             err_out = "failed to move original to backup '" + st.backup.string() + "': " + ec.message();
@@ -260,12 +268,24 @@ bool atomic_write_batch(std::span<const AtomicBatchItem> items,
             return false;
         }
         st.backed_up = true;
+        if (!history.empty() && items[i].archive_previous) {
+            const auto dest = history / (st.target.stem().string() + "-" + st.stamp + st.target.extension().string());
+            fs::create_directories(history, ec);
+            if (ec || !fs::copy_file(st.backup, dest, fs::copy_options::none, ec)) {
+                err_out = "failed to archive backup to '" + dest.string() + "': " + ec.message();
+                rollback_all(); return false;
+            }
+            st.archive = dest;
+        }
     }
 
     // Phase 3: Swap every temp file into place.
     for (size_t i = 0; i < items.size(); ++i) {
         auto& st = stages[i];
-        std::error_code ec;
+        bool exists;
+        if (!regular_or_missing(st.target, exists, err_out) || exists) {
+            err_out = "output appeared during swap: " + st.target.string(); rollback_all(); return false;
+        }
         fs::rename(st.temp, st.target, ec);
         if (ec) {
             err_out = "failed to swap temp file into '" + items[i].target_path + "': " + ec.message();
@@ -275,29 +295,19 @@ bool atomic_write_batch(std::span<const AtomicBatchItem> items,
         st.swapped = true;
     }
 
-    // Phase 4: Archive or delete backups only after the full batch succeeded.
     if (results_out) results_out->resize(items.size());
-    bool ok = true;
     for (size_t i = 0; i < items.size(); ++i) {
         const auto& st = stages[i];
         if (results_out) (*results_out)[i].replaced_existing = st.had_existing;
         if (!st.had_existing) continue;
-        if (!opts.history_dir.empty()) {
-            std::string archived_path;
-            std::string hist_err;
-            if (!move_to_history(st.backup, st.target, opts.history_dir, st.stamp,
-                                 opts.max_history_per_asset, archived_path, hist_err)) {
-                if (ok) err_out = hist_err;
-                ok = false;
-                continue;
-            }
-            if (results_out) (*results_out)[i].backup_path = std::move(archived_path);
-        } else {
-            std::error_code rm_ec;
-            fs::remove(st.backup, rm_ec);
+        fs::remove(st.backup, ec);
+        if (!st.archive.empty()) {
+            if (results_out) (*results_out)[i].backup_path = st.archive.string();
+            prune_history_for_asset(history, st.target, opts.max_history_per_asset);
         }
     }
-    return ok;
+    cleanup_temps();
+    return true;
 }
 
 bool atomic_write_file(const std::string& target_path,

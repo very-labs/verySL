@@ -188,8 +188,15 @@ private:
             }
         }
         for (auto& part : parts_) part[1] = string_remap_[part[1]];
-        for (auto& val : values_)
+        for (auto& val : values_) {
             if (val[0] == static_cast<u32>(ValueKind::String)) val[1] = string_remap_[val[1]];
+            if (val[0] == static_cast<u32>(ValueKind::DataRef)) {
+                for (u32 i : {0u, 2u, 3u}) {
+                    auto& id = chld_[val[1] + i];
+                    id = string_remap_[id];
+                }
+            }
+        }
         for (const auto& type : types_) {
             if (type[0] != static_cast<u32>(TypeKind::Columns)) continue;
             for (u32 i = 0; i < type[3]; ++i) {
@@ -309,9 +316,17 @@ private:
                 break;
             }
             case ValueKind::String:
-            case ValueKind::DataRef:
                 rec[1] = sid(static_cast<u32>(v.payload));
                 break;
+            case ValueKind::DataRef: {
+                if (!v.payload || v.payload >= src_.data_refs.size()) throw std::invalid_argument("VSLB: invalid DataRef id");
+                const auto& d = src_.data_refs[v.payload];
+                const u32 params = add_container(d.params);
+                rec[1] = static_cast<u32>(chld_.size());
+                rec[2] = 4;
+                chld_.insert(chld_.end(), {sid(d.locator), params, sid(d.digest_algo), sid(d.digest_hex)});
+                break;
+            }
             case ValueKind::Ref:
             case ValueKind::Eval:
                 rec[1] = add_ref(static_cast<u32>(v.payload));
@@ -784,7 +799,13 @@ Model decode(std::span<const u8> bytes, const DecodeOptions& opts) {
             v.kind = static_cast<ValueKind>(read_u32(raw, o));
             u32 lo = read_u32(raw, o + 4);
             u32 hi = read_u32(raw, o + 8);
-            v.payload = static_cast<u64>(lo) | (static_cast<u64>(hi) << 32);
+            if (v.kind == ValueKind::DataRef) {
+                if (hi != 4 || lo > m.chld.size() || hi > m.chld.size() - lo)
+                    throw std::runtime_error("VSLB: invalid DataRef range");
+                v.payload = m.add_data_ref({m.chld[lo], m.chld[lo + 1], m.chld[lo + 2], m.chld[lo + 3]});
+            } else {
+                v.payload = static_cast<u64>(lo) | (static_cast<u64>(hi) << 32);
+            }
             m.values[i + 1] = v;
         }
     }
@@ -944,6 +965,8 @@ Model decode(std::span<const u8> bytes, const DecodeOptions& opts) {
         apply(m.tails, tc);
         apply(m.types, tyc);
         apply(m.values, vc);
+        for (const auto& v : m.values)
+            if (v.kind == ValueKind::DataRef) m.data_refs[v.payload].span = v.span;
         apply(m.refs, rc);
         apply(m.mounts, mc);
     }
@@ -968,7 +991,7 @@ Model decode(std::span<const u8> bytes, const DecodeOptions& opts) {
         if (m.files.empty()) m.files.emplace_back("");
     }
     std::string val_err;
-    if (!vsl::validate(m, &val_err)) {
+    if (!vsl::validate(m, &val_err, {.max_nodes = opts.max_nodes})) {
         throw std::runtime_error("VSLB: invalid model arena: " + val_err);
     }
     return m;
@@ -1036,9 +1059,11 @@ std::vector<u8> encode_raw_arena(const Model& m) {
     }
     // VALUES
     push_u32(out, static_cast<u32>(m.values.size()));
+    bool has_data_refs = false;
     for (const auto& v : m.values) {
         push_u32(out, static_cast<u32>(v.kind));
         push_u64(out, v.payload);
+        has_data_refs |= v.kind == ValueKind::DataRef;
     }
     // TAILS
     push_u32(out, static_cast<u32>(m.tails.size()));
@@ -1082,6 +1107,13 @@ std::vector<u8> encode_raw_arena(const Model& m) {
         push_u32(out, u.ref);
         push_u32(out, u.mounts_off);
         push_u32(out, u.mounts_cnt);
+    }
+    if (has_data_refs) {
+        push_u32(out, static_cast<u32>(m.data_refs.size() - 1));
+        for (size_t i = 1; i < m.data_refs.size(); ++i) {
+            const auto& d = m.data_refs[i];
+            for (u32 id : {d.locator, d.params, d.digest_algo, d.digest_hex}) push_u32(out, id);
+        }
     }
     return out;
 }
@@ -1150,9 +1182,11 @@ Model decode_raw_arena(std::span<const u8> s, size_t& pos) {
     }
     u32 vcnt = count(12);
     m.values.resize(vcnt);
+    bool has_data_refs = false;
     for (u32 i = 0; i < vcnt; ++i) {
         m.values[i].kind = static_cast<ValueKind>(next_u32());
         m.values[i].payload = next_u64();
+        has_data_refs |= m.values[i].kind == ValueKind::DataRef;
     }
     u32 tlcnt = count(16);
     m.tails.resize(tlcnt);
@@ -1200,6 +1234,11 @@ Model decode_raw_arena(std::span<const u8> s, size_t& pos) {
         m.usings[i].ref = next_u32();
         m.usings[i].mounts_off = next_u32();
         m.usings[i].mounts_cnt = next_u32();
+    }
+    if (has_data_refs) {
+        const u32 n = count(16);
+        m.data_refs.reserve(static_cast<size_t>(n) + 1);
+        for (u32 i = 0; i < n; ++i) m.add_data_ref({next_u32(), next_u32(), next_u32(), next_u32()});
     }
     m.rebuild_str_index();
     return m;

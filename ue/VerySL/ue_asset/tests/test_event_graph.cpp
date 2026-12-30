@@ -65,7 +65,7 @@ int main(int argc, char** argv) {
     }
     graph.nodes[1].pins.emplace_back();
     graph.nodes[0].pins[1].type.category = "exec";
-    graph.nodes[1].pins[0].type.category = "exec";
+    graph.nodes[1].pins[0].type.category = "Exec";
     graph.nodes[1].pins[1].type.category = "exec";
     graph.nodes[2].pins[1].default_value = "a\tb\nc\\d";
     graph.links = {{0,1,1,0,true}, {1,1,1,0,true}, {2,1,1,2,false}};

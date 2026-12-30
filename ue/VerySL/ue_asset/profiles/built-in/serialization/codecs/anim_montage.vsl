@@ -1,0 +1,9 @@
+package /ue/codecs/anim_montage
+using /ue/bootstrap/codec
+
+AnimMontageTail : CodecSchema {
+    TargetClass = /Script/Engine.AnimMontage
+    Endian = "little"
+
+    SkeletonGuid : CodecField { Wire = .Guid, When { MinUE4 = 338 } }
+}

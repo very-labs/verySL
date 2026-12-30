@@ -1,0 +1,18 @@
+package /ue/codecs/landscape
+using /ue/bootstrap/codec
+
+LandscapeComponentTail : CodecSchema {
+    TargetClass = /Script/Landscape.LandscapeComponent
+    ExactClassOnly = true
+    UCSModifiedProperties : CodecField { Wire = .Custom, CustomOp = ue.ucs_members, When { Custom = FortniteReleaseBranch, MinCustom = 4 } }
+    GrassData : CodecField { Wire = .Custom, CustomOp = ue.landscape_grass }
+    bCooked : CodecField { Wire = .Custom, CustomOp = ue.actor_editor_flag }
+}
+
+LandscapeHeightfieldCollisionComponentTail : CodecSchema {
+    TargetClass = /Script/Landscape.LandscapeHeightfieldCollisionComponent
+    ExactClassOnly = true
+    UCSModifiedProperties : CodecField { Wire = .Custom, CustomOp = ue.ucs_members, When { Custom = FortniteReleaseBranch, MinCustom = 4 } }
+    bCooked : CodecField { Wire = .Custom, CustomOp = ue.actor_editor_flag }
+    CollisionBulkData : CodecField { Wire = .Custom, CustomOp = ue.landscape_collision }
+}

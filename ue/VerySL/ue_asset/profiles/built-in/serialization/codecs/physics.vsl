@@ -1,0 +1,26 @@
+package /ue/codecs/physics
+using /ue/bootstrap/codec
+
+BodySetupTail : CodecSchema {
+    TargetClass = /Script/Engine.BodySetup
+    ExactClassOnly = true
+    CollisionData : CodecField { Wire = .Custom, CustomOp = ue.body_setup }
+}
+
+SkeletalBodySetupTail : CodecSchema {
+    TargetClass = /Script/Engine.SkeletalBodySetup
+    ExactClassOnly = true
+    CollisionData : CodecField { Wire = .Custom, CustomOp = ue.body_setup }
+}
+
+NavCollisionTail : CodecSchema {
+    TargetClass = /Script/NavigationSystem.NavCollision
+    ExactClassOnly = true
+    NavigationData : CodecField { Wire = .Custom, CustomOp = ue.nav_collision }
+}
+
+PhysicsAssetTail : CodecSchema {
+    TargetClass = /Script/Engine.PhysicsAsset
+    ExactClassOnly = true
+    CollisionDisableTable : CodecField { Wire = .Custom, CustomOp = ue.collision_disable_table }
+}

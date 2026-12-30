@@ -1,13 +1,19 @@
 #include "vsl/ext/ue_asset/native_layout.hpp"
+#include "vsl/text/lexer.hpp"
+#include "vsl/text/parser.hpp"
 
 #include <algorithm>
 #include <array>
 #include <bit>
 #include <charconv>
 #include <cmath>
-#include <cstring>
+#include <cstdint>
+#include <limits>
+#include <memory>
+#include <set>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace vsl::ext::ue_asset {
@@ -51,6 +57,8 @@ bool identifier(std::string_view s) {
 template<class T>
 bool append_float(T value, std::string& out) {
     if (!std::isfinite(value)) return false;
+    // The VSL parser canonicalizes numeric -0.0 to +0.0.
+    if (value == 0 && std::signbit(value)) { out += "\"-0.0\""; return true; }
     char buf[64];
     auto [end, ec] = std::to_chars(buf, buf + sizeof(buf), value, std::chars_format::general);
     if (ec != std::errc{}) return false;
@@ -61,6 +69,11 @@ bool append_float(T value, std::string& out) {
 }
 
 } // namespace
+
+u32 NativeLayoutRegistry::byte_size(std::string_view path) const {
+    auto it = layouts_.find(std::string(path));
+    return it == layouts_.end() ? 0 : it->second.size;
+}
 
 bool NativeLayoutRegistry::load_files(const BootstrapLayers& files, std::string& error) {
     BootstrapRegistry reflection;
@@ -155,7 +168,9 @@ bool NativeLayoutRegistry::load_snapshot(const Model& m, std::string& error) {
             field->offset = offset;
         }
         std::sort(ranges.begin(), ranges.end());
+        layout.complete = ranges.front().first == 0 && ranges.back().second == layout.size;
         for (size_t i = 1; i < ranges.size(); ++i) {
+            if (ranges[i].first != ranges[i - 1].second) layout.complete = false;
             if (ranges[i].first < ranges[i - 1].second) {
                 error = "overlapping native fields: " + path;
                 return false;
@@ -182,7 +197,12 @@ bool NativeLayoutRegistry::Field::render(std::span<const u8> bytes, std::string&
     }
     u64 bits = 0;
     for (u32 i = 0; i < wire_width(wire); ++i) bits |= u64(bytes[offset + i]) << (8 * i);
-    if (wire == "f32") return append_float(std::bit_cast<float>(u32(bits)), out);
+    if (wire == "f32") {
+        const auto value = std::bit_cast<float>(u32(bits));
+        // The shortest decimal for FLT_MAX exceeds FLT_MAX when parsed as a double.
+        if (std::abs(value) == std::numeric_limits<float>::max()) return append_float(double(value), out);
+        return append_float(value, out);
+    }
     if (wire == "f64") return append_float(std::bit_cast<double>(bits), out);
     if (wire == "i32") out += std::to_string(std::bit_cast<i32>(u32(bits)));
     else if (wire == "i64") out += std::to_string(std::bit_cast<i64>(bits));
@@ -203,18 +223,159 @@ bool NativeLayoutRegistry::decode(std::string_view path, std::span<const u8> byt
     return true;
 }
 
+namespace {
+
+bool native_source(std::string_view vsl, std::string& source) {
+    if (vsl.size() >= UINT32_MAX) return false;
+    const auto lex = text::tokenize(vsl);
+    if (lex.diags.has_errors()) return false;
+    size_t start = 0;
+    for (const auto& t : lex.tokens) {
+        if (t.kind == text::TokKind::Int && t.text.find_first_of("xX") != t.text.npos) return false;
+        if (t.kind != text::TokKind::Float || t.float_val != 0) continue;
+        const auto significand = std::string_view(t.text).substr(0, t.text.find_first_of("eE"));
+        if (significand.find_first_of("123456789") != significand.npos) return false;
+        if (std::signbit(t.float_val)) {
+            source += vsl.substr(start, t.offset - start);
+            source += "\"-0.0\"";
+            start = size_t(t.offset) + t.length;
+        }
+    }
+    source += vsl.substr(start);
+    return source.size() < UINT32_MAX;
+}
+
+bool scalar_bits(const Model& m, const ValueRec& value, std::string_view wire, u64& bits) {
+    if (wire == "u64") {
+        if (value.kind != ValueKind::String || value.payload >= m.strings.size()) return false;
+        const auto s = m.str(static_cast<u32>(value.payload));
+        if (s.empty() || (s.size() > 1 && s.front() == '0')) return false;
+        auto [end, ec] = std::from_chars(s.data(), s.data() + s.size(), bits);
+        return ec == std::errc{} && end == s.data() + s.size();
+    }
+    bits = value.payload;
+    if (wire == "f32" || wire == "f64") {
+        if (value.kind == ValueKind::String && value.payload < m.strings.size() &&
+            m.str(static_cast<u32>(value.payload)) == "-0.0") {
+            bits = wire == "f32" ? std::bit_cast<u32>(-0.0f) : std::bit_cast<u64>(-0.0);
+            return true;
+        }
+        if (value.kind != ValueKind::Float) return false;
+        const auto d = std::bit_cast<double>(bits);
+        if (!std::isfinite(d)) return false;
+        if (wire == "f64") return true;
+        if (std::abs(d) > std::numeric_limits<float>::max()) return false;
+        const auto f = static_cast<float>(d);
+        if (f == 0 && d != 0) return false;
+        bits = std::bit_cast<u32>(f);
+        return true;
+    }
+    if (value.kind != ValueKind::Int) return false;
+    if (wire == "u8") return bits <= UINT8_MAX;
+    if (wire == "u32") return bits <= UINT32_MAX;
+    if (wire == "i32") return std::in_range<i32>(std::bit_cast<i64>(bits));
+    return wire == "i64";
+}
+
+u32 binding(const Model& m, u32 id) {
+    if (!id || id >= m.entries.size()) return 0;
+    const auto& e = m.entries[id];
+    if (e.params || e.typeargs_cnt || e.mounts_cnt || !e.tail || e.tail >= m.tails.size()) return 0;
+    const auto& t = m.tails[e.tail];
+    return t.kind == TailKind::Bind ? t.a : 0;
+}
+
+} // namespace
+
+bool NativeLayoutRegistry::Field::store(const Model& m, u32 id, bool partial, std::span<u8> bytes) const {
+    if (!id || id >= m.values.size()) return false;
+    const auto& value = m.values[id];
+    if (children.empty()) {
+        u64 bits;
+        if (!scalar_bits(m, value, wire, bits)) return false;
+        for (u32 i = 0; i < wire_width(wire); ++i) bytes[offset + i] = static_cast<u8>(bits >> (8 * i));
+        return true;
+    }
+    if (value.kind != ValueKind::Container || !value.payload || value.payload >= m.containers.size() ||
+        m.containers[value.payload].kind != ContainerKind::Brace) return false;
+    const auto entries = m.container_entries(static_cast<u32>(value.payload));
+    if (entries.empty() || (!partial && entries.size() != children.size())) return false;
+    std::set<std::string_view> seen;
+    for (auto entry : entries) {
+        const auto child = binding(m, entry);
+        if (!child) return false;
+        const auto name = m.ref_simple_name(m.entries[entry].head);
+        if (!name || !seen.insert(*name).second) return false;
+        const auto it = children.find(std::string(*name));
+        if (it == children.end() || !it->second.store(m, child, partial, bytes)) return false;
+    }
+    return true;
+}
+
+bool NativeLayoutRegistry::Layout::append(const Model& m, u32 id, std::span<const u8> original,
+                                          std::vector<u8>& out) const {
+    if (original.empty() ? !complete : original.size() != size) return false;
+    std::vector<u8> bytes(size);
+    std::copy(original.begin(), original.end(), bytes.begin());
+    if (!root.store(m, id, !original.empty(), bytes)) return false;
+    out.insert(out.end(), bytes.begin(), bytes.end());
+    return true;
+}
+
+bool NativeLayoutRegistry::write_value(std::string_view path, std::span<const u8> original, std::string_view vsl,
+                                       std::vector<u8>& out, std::string& error) const {
+    auto it = layouts_.find(std::string(path));
+    if (it == layouts_.end()) { error = "unknown native layout: " + std::string(path); return false; }
+    if (!original.empty() && original.size() != it->second.size) { error = "native layout size mismatch"; return false; }
+    if (original.empty() && !it->second.complete) { error = "native layout requires original bytes"; return false; }
+    std::string source = "Native = ";
+    if (!native_source(vsl, source)) { error = "invalid native literal"; return false; }
+    auto parsed = text::parse_text(source);
+    const auto& m = parsed.model;
+    std::vector<u8> result;
+    if (parsed.diags.has_errors() || m.root_entries.size() != 1 || !m.metadata_decls.empty() ||
+        !it->second.append(m, binding(m, m.root_entries.front()), original, result)) {
+        error = "invalid native fields or scalar range: " + std::string(path);
+        return false;
+    }
+    out = std::move(result);
+    error.clear();
+    return true;
+}
+
+bool NativeLayoutRegistry::encode(std::string_view path, std::string_view vsl, std::vector<u8>& out,
+                                  std::string& error) const {
+    return write_value(path, {}, vsl, out, error);
+}
+
+bool NativeLayoutRegistry::rewrite(std::string_view path, std::span<const u8> original, std::string_view patch,
+                                   std::vector<u8>& out, std::string& error) const {
+    if (original.empty()) { error = "native rewrite requires original bytes"; return false; }
+    return write_value(path, original, patch, out, error);
+}
+
 CodecCustomHook NativeLayoutRegistry::make_hook(std::string_view path) const {
     CodecCustomHook hook;
     const auto it = layouts_.find(std::string(path));
     if (it == layouts_.end()) return hook;
-    hook.decode_vsl = [layout = it->second](std::span<const u8> bytes, size_t& pos,
-                                           const CodecVersionContext&, std::string& out) {
-        if (pos > bytes.size() || bytes.size() - pos < layout.size) return false;
+    auto layout = std::make_shared<const Layout>(it->second);
+    hook.decode_vsl = [layout](std::span<const u8> bytes, size_t& pos,
+                               const CodecVersionContext&, std::string& out) {
+        if (pos > bytes.size() || bytes.size() - pos < layout->size) return false;
         std::string result;
-        if (!layout.root.render(bytes.subspan(pos, layout.size), result)) return false;
+        if (!layout->root.render(bytes.subspan(pos, layout->size), result)) return false;
         out = std::move(result);
-        pos += layout.size;
+        pos += layout->size;
         return true;
+    };
+    if (layout->complete) {
+        hook.encode_value = [layout](const Model& m, u32 id, const CodecVersionContext&, std::vector<u8>& out) {
+            return layout->append(m, id, {}, out);
+        };
+    }
+    hook.rewrite = [layout](const Model& m, u32 id, const CodecVersionContext&, std::span<const u8> original,
+                            std::vector<u8>& out) {
+        return !original.empty() && layout->append(m, id, original, out);
     };
     return hook;
 }

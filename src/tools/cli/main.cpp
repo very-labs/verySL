@@ -6,6 +6,7 @@
 #include "vsl/model/diff.hpp"
 #include "vsl/model/hash.hpp"
 #include "vsl/model/relation_index.hpp"
+#include "vsl/model/validate.hpp"
 #include "vsl/profile/profile.hpp"
 #include "vsl/refactor/codemod.hpp"
 #include "vsl/refactor/refactor.hpp"
@@ -62,7 +63,7 @@ bool load_any(const std::string& path, vsl::Model& out, std::string* err_out = n
     }
     if (vsl::wire::is_vslb(bytes)) {
         try {
-            out = vsl::wire::decode(bytes);
+            out = vsl::wire::decode(bytes, {.max_nodes = vsl::ValidateLimits::offline_max_nodes});
             return true;
         } catch (const std::exception& ex) {
             const std::string msg = "error: cannot decode " + path + ": " + ex.what() + "\n";

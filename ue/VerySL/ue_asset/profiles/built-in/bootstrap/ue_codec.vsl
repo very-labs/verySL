@@ -9,7 +9,7 @@ CodecWire : Type {
         "ByteProperty", "UInt16Property", "UInt32Property", "UInt64Property",
         "FloatProperty", "DoubleProperty", "Bool32",
         "StrProperty", "NameProperty", "PackageIndex",
-        "Bytes", "ArrayProperty", "MapProperty", "Guid", "Custom"
+        "Bytes", "ArrayProperty", "MapProperty", "Record", "Guid", "Custom"
     ]
 }
 
@@ -19,6 +19,7 @@ CodecSchema : Type {
         { name = "TargetClass", type = ref, dir = .in, required = true }
         { name = "Endian",      type = string, dir = .in }
         { name = "Prefix",      type = string, dir = .in }
+        { name = "ExactClassOnly", type = bool, dir = .in }
     ]
 }
 
@@ -29,12 +30,16 @@ CodecGuard : Type {
         { name = "MinUE5", type = int, dir = .in }
         { name = "MinLegacy", type = int, dir = .in }
         { name = "AnyFlags", type = int, dir = .in }
+        { name = "NoFlags", type = int, dir = .in }
         { name = "Custom", type = ref, dir = .in }
         { name = "MinCustom", type = int, dir = .in }
+        { name = "BeforeCustom", type = int, dir = .in }
         { name = "HasCustom", type = ref, dir = .in }
         { name = "MissingCustom", type = ref, dir = .in }
     ]
 }
+
+CodecMembers : Type { kind = .node }
 
 CodecLayout : Type {
     kind = .node
@@ -43,16 +48,31 @@ CodecLayout : Type {
         { name = "Element", type = CodecLayout, dir = .in }
         { name = "Key", type = CodecLayout, dir = .in }
         { name = "Value", type = CodecLayout, dir = .in }
+        { name = "Members", type = CodecMembers, dir = .in }
+    ]
+}
+
+CodecAtom : Type {
+    kind = .node
+    fields = [
+        { name = "Wire", type = CodecWire, dir = .in, required = true }
+        { name = "Element", type = CodecLayout, dir = .in }
+        { name = "Key", type = CodecLayout, dir = .in }
+        { name = "Value", type = CodecLayout, dir = .in }
+        { name = "Members", type = CodecMembers, dir = .in }
     ]
 }
 
 CodecField : Type {
     kind = .node
     fields = [
-        { name = "Wire",      type = CodecWire, dir = .in, required = true }
+        { name = "Wire",      type = CodecWire, dir = .in }
+        { name = "Layout",    type = ref, dir = .in }
+        { name = "PlanWritable", type = bool, dir = .in }
         { name = "Element",   type = CodecLayout, dir = .in }
         { name = "Key",       type = CodecLayout, dir = .in }
         { name = "Value",     type = CodecLayout, dir = .in }
+        { name = "Members",   type = CodecMembers, dir = .in }
         { name = "When",      type = CodecGuard, dir = .in }
         { name = "CustomOp",  type = ref, dir = .in }
     ]

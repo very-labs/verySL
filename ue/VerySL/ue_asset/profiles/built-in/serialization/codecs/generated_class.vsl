@@ -1,0 +1,32 @@
+package /ue/codecs/generated_class
+using /ue/bootstrap/codec
+
+BlueprintTail : CodecSchema {
+    TargetClass = /Script/Engine.Blueprint
+    ExactClassOnly = true
+    Legacy : CodecField { Wire = .Custom, CustomOp = ue.blueprint_legacy }
+}
+
+BlueprintGeneratedClassTail : CodecSchema {
+    TargetClass = /Script/Engine.BlueprintGeneratedClass
+    ExactClassOnly = true
+    Declaration : CodecField { Wire = .Custom, CustomOp = ue.generated_class }
+}
+
+WidgetBlueprintGeneratedClassTail : CodecSchema {
+    TargetClass = /Script/UMG.WidgetBlueprintGeneratedClass
+    ExactClassOnly = true
+    Declaration : CodecField { Wire = .Custom, CustomOp = ue.generated_class }
+}
+
+AnimBlueprintGeneratedClassTail : CodecSchema {
+    TargetClass = /Script/Engine.AnimBlueprintGeneratedClass
+    ExactClassOnly = true
+    Declaration : CodecField { Wire = .Custom, CustomOp = ue.generated_class }
+}
+
+DisplayClusterBlueprintGeneratedClassTail : CodecSchema {
+    TargetClass = /Script/DisplayCluster.DisplayClusterBlueprintGeneratedClass
+    ExactClassOnly = true
+    Declaration : CodecField { Wire = .Custom, CustomOp = ue.generated_class }
+}

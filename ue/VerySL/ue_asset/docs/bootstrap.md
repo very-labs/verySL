@@ -35,6 +35,23 @@
 2. **离线合成**。生成事实、人工 VSL 规则和项目资产索引分开存储。事实沿用 engine → fork → project，类型整行覆盖，默认值按字段和下标覆盖。规则独立按完整类路径绑定处理器，保留来源，禁止生成器覆盖人工表。布局构建不匹配时拒用相应布局。VSL 作可审阅源，可由离线工具打包为 VSLB。
 3. **领域消费**。`build_module` 返回平台、插件版本和基于构建、模块二进制与插件描述符的 BLAKE3 指纹。`BinaryAvailable = false` 时无法核对二进制。`custom_version` 按 GUID 查当前注册版本，实际读包仍以包头为准。`k2_actions` 枚举模板，`k2_action` 按类、动作、图类型检索。
 
+### 项目生成类和属性声明
+
+从与原包匹配的工程采集引擎模块，再单独采集已挂载的生成类。`-GeneratedClasses` 和 `-Modules` 互斥。列表每行一个区分大小写的完整对象路径，例如 `/Game/Example/BP_Actor.BP_Actor_C`，不要传包路径、脚本类、子对象或通配符。
+
+```sh
+"$UE_CMD" "$PROJECT" -run=VerySLBootstrap -GeneratedClasses="$LIST" \
+  -Out="$out/generated.vsl" -unattended -nop4 -nullrhi
+"$tool" export "$asset" --bootstrap "$BUNDLE" --override-bootstrap "$out/generated.vsl" \
+  --view fields --out "$out/fields.vsl"
+```
+
+采集器核对加载后的对象路径及公开、非临时、已编译的顶层生成类，沿生成类父链去重，并采集直接声明为属性类型且以该类为 Outer 的子结构。原生父类另由引擎模块快照提供。缺少插件、模块或父类时不要用猜测的类、签名或函数补齐。增量采集不编译或迁移目标包；编辑和复验须加载相同的层。
+
+类型、属性和函数的 `Flags` 是以 `0x` 开头的 1 至 16 位十六进制字符串。缺少标记不能证明类可实例化；显式给出空值、溢出或残缺的标记会使整次加载失败，不替换当前索引。给角色、控制器、HUD、游戏模式和实例网格组件选择创建类时，核对真实类路径和继承，拒绝抽象、弃用或已有替代版本的类。仅作筛选的基类不要求可创建。`CPF_NonNullable` 禁止置空；`CPF_NoClear` 控制编辑器按钮，遵循编辑器权限的计划入口也会检查它。
+
+`Fields` 和 `DeprecatedFields` 分列，后者只包含仍可序列化的弃用属性，不表示当前运行逻辑仍然读取该属性。`ClassProperty`、`SoftClassProperty` 的目标取 `MetaClass`；委托保存签名函数。属性及其元素可带 `AllowedClasses`、`DisallowedClasses`、`ExactClass`、`MustImplement`、`GetAllowedClasses`、`GetDisallowedClasses`、`RequiredAssetDataTags`、`DisallowedAssetDataTags`。离线端不能执行动态筛选器；不能验证时拒绝相关的[软路径准备](offline-imports.md)。
+
 ### EventGraph 的最小路径
 
 UE 5.8.4 的一次 v4 快照中，沿 `Super` 查到 292 个 `UK2Node` 派生类，排除基类本身。按 `CLASS_Abstract` 排除抽象类后剩 266 个，其中包括动画图节点。将 66 条规则的完整类路径与这些类及其父类逐项比对，结果如下。

@@ -7,8 +7,12 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <random>
 #include <stdexcept>
+#include <string>
+#include <string_view>
+#include <vector>
 
 using namespace vsl;
 using namespace vsl::ext::ue_asset;
@@ -85,8 +89,112 @@ static void test_layers() {
     check(!extension.layouts().size() && !extension.codecs().find_for_class("/Script/Test.Child"), "stale layout or resolver");
 }
 
+static void test_write(const NativeLayoutRegistry& layouts, const std::vector<u8>& data, const std::string& value) {
+    constexpr auto path = "/Script/Test.Sample";
+    std::string error, decoded;
+    std::vector<u8> result;
+    check(layouts.byte_size(path) == data.size() && !layouts.byte_size("Sample"), "layout size lookup");
+    check(layouts.encode(path, value, result, error) && result == data, "roundtrip: " + error);
+    check(!layouts.encode("Sample", value, result, error), "accepted short path");
+    check(!layouts.encode(path, "{ A = 0 }", result, error), "partial independent encoding");
+    check(!layouts.rewrite(path, {}, value, result, error), "accepted missing original");
+    check(!layouts.rewrite(path, std::vector<u8>(38), value, result, error), "accepted longer original");
+    for (const auto* bad : {
+        "{}", "[]", "{ Point = {} }", "{ Point = 1 }", "{ Point = { Z = 0.0 } }", "{ Point.X = 1.0 }",
+        "{ A = 1, A = 2 }", "{ A = 1, Unknown = 2 }", "{ A = 1 }\nExtra = 2", "{ A = 1.0 }",
+        "{ A = 2147483648 }", "{ A = -2147483649 }", "{ B = -1 }", "{ B = 4294967296 }",
+        "{ C = 9223372036854775808 }", "{ D = -1 }", "{ D = 256 }", "{ E = 1 }",
+        R"({ E = "18446744073709551616" })", R"({ E = "-1" })", R"({ E = "1x" })",
+        "{ Point = { Y = 3.5e38 } }", "{ Point = { Y = 1e-60 } }", "{ Point = { X = 1e400 } }",
+        "{ Point = { X = nan } }", "{ Point = { Y = 42 } }", "{ Point = { X = 1e-500 } }",
+        "{ D = -0xffffffffffffffff }"}) {
+        check(!layouts.rewrite(path, data, bad, result, error) && result == data && !error.empty(), bad);
+    }
+    check(layouts.rewrite(path, result, R"({ Point = { Y = "-0.0" }, D = 3 })", result, error), error);
+    auto expected = data;
+    expected[11] = 0x80;
+    expected[28] = 3;
+    check(result == expected, "rewrite changed unrelated bytes");
+    check(layouts.decode(path, expected, decoded, error) && layouts.encode(path, decoded, result, error) &&
+          result == expected, "negative zero roundtrip");
+    check(layouts.rewrite(path, result, "{ Point = { Y = 0.0 } }", result, error) && result[11] == 0,
+          "positive zero did not clear the sign bit");
+    check(layouts.rewrite(path, result, "{ Point = { Y = -0.0 } }", result, error) && result == expected,
+          "negative zero literal lost its sign bit");
+    expected[8] = expected[9] = 0xff;
+    expected[10] = expected[11] = 0x7f;
+    check(layouts.decode(path, expected, decoded, error) && layouts.encode(path, decoded, result, error) &&
+          result == expected, "maximum finite f32 roundtrip");
+    check(layouts.rewrite(path, data, "{ A = -2147483648, C = -9223372036854775808 }", result, error) &&
+          result[12] == 0 && result[15] == 128 && result[20] == 0 && result[27] == 128, "signed minima");
+}
+
+static void test_gap() {
+    auto parsed = text::parse_text(R"(S : UEReflection { NativeLayouts = [ { Struct = "Sparse", Size = 4, Fields = [
+        { Name = "A", Wire = "u8", Offset = 0, Width = 1 }
+        { Name = "B", Wire = "u8", Offset = 3, Width = 1 }
+    ] } ] })");
+    NativeLayoutRegistry layouts;
+    std::string error;
+    check(!parsed.diags.has_errors() && layouts.load_snapshot(parsed.model, error), error);
+    std::vector<u8> bytes{0, 10, 20, 30};
+    check(!layouts.encode("Sparse", "{ A = 1, B = 2 }", bytes, error) && !layouts.make_hook("Sparse").encode_value,
+          "independent encoding invented missing bytes");
+    check(layouts.rewrite("Sparse", bytes, "{ B = 9 }", bytes, error) && bytes == std::vector<u8>{0, 10, 20, 9},
+          "rewrite lost padding");
+    parsed = text::parse_text(R"(S : UEReflection { NativeLayouts = [ { Struct = "Huge", Size = 4294967295,
+        Fields = [{ Name = "A", Wire = "u8", Offset = 0, Width = 1 }] } ] })");
+    check(!parsed.diags.has_errors() && layouts.load_snapshot(parsed.model, error) &&
+          !layouts.encode("Huge", "{ A = 1 }", bytes, error), "allocated sparse untrusted layout");
+}
+
+static void test_snapshot_values(const NativeLayoutRegistry& layouts, const Model& m) {
+    auto member = [&](u32 row, std::string_view key) {
+        for (auto id : m.container_entries(m.body_container_of(row))) {
+            if (m.ref_simple_name(m.entries[id].head) == key) return id;
+        }
+        throw std::runtime_error("missing snapshot member");
+    };
+    auto text = [&](u32 row, std::string_view key) {
+        return m.str(static_cast<u32>(m.values[m.value_of_entry(member(row, key))].payload));
+    };
+    std::string value, error;
+    std::vector<u8> result;
+    const auto table = member(m.root_entries.front(), "NativeLayouts");
+    const auto rows = m.container_entries(m.body_container_of(table));
+    check(rows.size() == layouts.size(), "not all layouts exercised");
+    size_t checked = 0;
+    for (auto row : rows) {
+        const auto path = std::string(text(row, "Struct"));
+        std::vector<u8> data(layouts.byte_size(path));
+        for (size_t i = 0; i < data.size(); ++i) data[i] = static_cast<u8>((i * 37) % 124 + 1);
+        check(layouts.decode(path, data, value, error), path + " decode");
+        check(layouts.encode(path, value, result, error) && result == data, path + " encode");
+        check(layouts.rewrite(path, data, value, result, error) && result == data, path + " rewrite");
+        for (auto field : m.container_entries(m.body_container_of(member(row, "Fields")))) {
+            auto name = text(field, "Name");
+            const auto wire = text(field, "Wire");
+            std::string patch = wire == "u64" ? "\"0\"" : wire.starts_with('f') ? "0.0" : "0";
+            for (;;) {
+                const auto dot = name.rfind('.');
+                patch = "{ " + std::string(dot == name.npos ? name : name.substr(dot + 1)) + " = " + patch + " }";
+                if (dot == name.npos) break;
+                name = name.substr(0, dot);
+            }
+            const auto offset = m.values[m.value_of_entry(member(field, "Offset"))].payload;
+            const auto width = m.values[m.value_of_entry(member(field, "Width"))].payload;
+            auto expected = data;
+            std::fill_n(expected.begin() + offset, width, 0);
+            check(layouts.rewrite(path, data, patch, result, error) && result == expected, path + " " + patch);
+            ++checked;
+        }
+    }
+    std::cout << checked << " single-field rewrites verified\n";
+}
+
 int main(int argc, char** argv) try {
     test_layers();
+    test_gap();
     NativeLayoutRegistry layouts;
     std::string error, out;
     auto load = [&](const std::string& source) {
@@ -126,6 +234,7 @@ Snapshot : UEReflection {
     data[10] = 0; data[11] = 0xc0;
     check(layouts.decode(path, data, out, error), error);
     check(out == "{ A = -1, B = 4294967295, C = -1, D = 255, E = \"18446744073709551615\", Point = { X = 1.5, Y = -2.0 } }", out);
+    test_write(layouts, data, out);
     check(!layouts.decode(path, {}, out, error), "truncated layout accepted");
     check(!layouts.decode("Unknown", data, out, error), "unknown layout accepted");
     CodecRegistry codecs;
@@ -156,7 +265,8 @@ Base : CodecSchema {
     check(tail.status == TailReadResult::Status::Decoded && tail.asset_fields_vsl.find("Sample = " + out) != std::string::npos,
           "structured output not visible: " + tail.error);
     std::vector<u8> encoded;
-    check(!codecs.encode_tail(child, decoded, {}, encoded, error), "decode-only layout encoded");
+    check(codecs.encode_tail(child, decoded, {}, encoded, error) && encoded == data, "layout hook encode");
+    check(codecs.rewrite_tail(child, data, decoded, {}, encoded, error) && encoded == data, "layout hook rewrite");
     auto custom = layouts.make_hook(path);
     custom.encode_value = [](const Model& m, u32 id, const CodecVersionContext&, std::vector<u8>& bytes) {
         if (m.values[id].kind != ValueKind::Container) return false;
@@ -178,11 +288,13 @@ Child : CodecSchema {
   Number : CodecField { Wire = .IntProperty }
 })", error), error);
     check(codecs.find_for_class(child)->name == "Child", "derived codec did not take precedence");
-    if (argc > 1) {
-        std::ifstream input(argv[1]);
+    for (int index = 1; index < argc; ++index) {
+        std::ifstream input(argv[index]);
         check(input.good(), "snapshot unavailable");
-        check(load(std::string(std::istreambuf_iterator<char>(input), {})), error);
+        auto parsed = text::parse_text(std::string(std::istreambuf_iterator<char>(input), {}));
+        check(!parsed.diags.has_errors() && layouts.load_snapshot(parsed.model, error), error);
         check(layouts.size() > 0, "no native layouts");
+        test_snapshot_values(layouts, parsed.model);
         if (layouts.make_hook("/Script/CoreUObject.Vector").decode_vsl) {
             std::vector<u8> vector(24);
             vector[6] = 0xf0; vector[7] = 0x3f;
@@ -207,7 +319,7 @@ Child : CodecSchema {
             check(layouts.decode("/Script/CoreUObject.Guid", guid, out, error), error);
             check(out == "{ A = 2147483648, B = 0, C = 0, D = 0 }", out);
         }
-        std::cout << layouts.size() << " native layouts loaded\n";
+        std::cout << layouts.size() << " native layouts roundtripped\n";
     }
     return 0;
 } catch (const std::exception& e) {

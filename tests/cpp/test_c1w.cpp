@@ -171,6 +171,15 @@ void test_unified_addressing_and_errors() {
         auto reparsed = vsl::text::parse_text(printed);
         check(!reparsed.diags.has_errors() && parsed.model.structural_equals(reparsed.model),
               "@ data-ref roundtrips cleanly through text print/parse");
+        vsl::wire::EncodeOptions full;
+        full.include_source = full.include_spans = full.include_index = true;
+        const auto bytes = vsl::wire::encode(parsed.model, full);
+        const auto decoded = vsl::wire::decode(bytes);
+        check(vsl::wire::VslbView::open_verified(bytes).model_hash() == vsl::hash_model(decoded) &&
+              parsed.model.structural_equals(decoded) && vsl::text::print_model(decoded) == printed &&
+              vsl::wire::encode(decoded, full) == bytes, "full VSLB preserves structured data references");
+        check(decoded.data_refs[5].span != 0 && decoded.data_refs[5].span == e_dr.span,
+              "data reference shares its source value span");
     }
     for (const std::string invalid : {"#!A X = 1", "X = 1 @!theme", "#[] X = 1", "#[!A(2)] X = 1", "#[A,,B] X = 1", "#[A B] X = 1",
                                       "#[A, #[B]] X = 1", "!A = []", "!A = {}", "X { !A = [Flag] }",
@@ -333,6 +342,29 @@ void test_full_profile_spans_source_index() {
           "wire profile omits SPAN/SRCE/INDX");
 }
 
+void test_data_ref_deltas() {
+    using namespace vsl;
+    auto base = text::parse_text("A = [@old, @old, @old, @old, @old]\nB = 1\n");
+    auto target = text::parse_text("A = [@outer(source = @inner, size = 2)#sha256:abcd, @old]\nB = 1\n");
+    check(!base.diags.has_errors() && !target.diags.has_errors(), "nested data references parse");
+    const auto original = wire::encode(base.model);
+    check(wire::decode(original).structural_equals(base.model), "data reference count may exceed string count");
+    const auto expected = wire::encode(target.model);
+    const auto bytes = wire::encode_patch(diff_models(base.model, target.model));
+    const auto patch = wire::decode_patch(bytes);
+    check(wire::encode_patch(patch) == bytes && wire::encode(apply_patch(base.model, patch)) == expected,
+          "binary structural patch retains nested data references and renumbers reachable records");
+    const auto compact = try_diff_compact(base.model, target.model);
+    check(compact && wire::encode(apply_value_delta(base.model, wire::decode_value_delta(
+              wire::encode_value_delta(*compact)))) == expected, "compact delta replaces the container, not a locator id");
+    const auto edit = text::parse_text("A = [@outer(source = @inner, size = 2)#sha256:abcd, @old]\nB = 2\n");
+    const auto delta = try_diff_values(target.model, edit.model);
+    check(delta && delta->changes.size() == 1 && apply_value_delta(target.model, *delta).structural_equals(edit.model),
+          "an unchanged parameterized reference does not become a leaf edit");
+    check(!try_diff_compact(text::parse_text("A = @old").model, text::parse_text("A = @new").model),
+          "root data reference changes require a structural patch");
+}
+
 void test_merkle_diff_and_patch() {
     auto old_r = vsl::text::parse_text(
         "package /demo/ui\n"
@@ -467,6 +499,7 @@ int main() {
     test_all_examples_c1w();
     test_unified_addressing_and_errors();
     test_full_profile_spans_source_index();
+    test_data_ref_deltas();
     test_merkle_diff_and_patch();
     std::cout << "C1W C++ conformance: " << g_passed << " passed, " << g_failed << " failed\n";
     return g_failed == 0 ? 0 : 1;

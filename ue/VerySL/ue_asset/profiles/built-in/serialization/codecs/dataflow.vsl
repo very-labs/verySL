@@ -1,0 +1,8 @@
+package /ue/codecs/dataflow
+using /ue/bootstrap/codec
+
+DataflowTail : CodecSchema {
+    TargetClass = /Script/DataflowEngine.Dataflow
+    Endian = "little"
+    Graph : CodecField { Wire = .Custom, CustomOp = ue.dataflow.graph }
+}

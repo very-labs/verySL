@@ -1,0 +1,8 @@
+package /ue/codecs/sound
+using /ue/bootstrap/codec
+
+SoundWaveTail : CodecSchema {
+    TargetClass = /Script/Engine.SoundWave
+    ExactClassOnly = true
+    WaveSource : CodecField { Wire = .Custom, CustomOp = ue.sound_wave_source }
+}

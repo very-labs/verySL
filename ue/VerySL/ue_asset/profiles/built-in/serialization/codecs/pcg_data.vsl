@@ -1,0 +1,14 @@
+package /ue/codecs/pcg_data
+using /ue/bootstrap/codec
+
+PCGMetadataTail : CodecSchema {
+    TargetClass = /Script/PCG.PCGMetadata
+    ExactClassOnly = true
+    Metadata : CodecField { Wire = .Custom, CustomOp = ue.pcg_metadata }
+}
+
+PCGPolygon2DDataTail : CodecSchema {
+    TargetClass = /Script/PCG.PCGPolygon2DData
+    ExactClassOnly = true
+    Polygon : CodecField { Wire = .Custom, CustomOp = ue.pcg_polygon_2d }
+}

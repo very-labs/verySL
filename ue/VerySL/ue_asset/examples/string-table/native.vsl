@@ -1,0 +1,6 @@
+package /Game/Example/ST_Example
+
+Edit : UEApply { Class = /Script/Engine.StringTable, Steps = [Put] }
+Greeting = "你好！🌍"
+Which = ["Hello", "Source"]
+Put : NativeSet { Schema = CustomTable, Field = EntriesWithNotes, Path = ${Which}, Value = ${Greeting} }

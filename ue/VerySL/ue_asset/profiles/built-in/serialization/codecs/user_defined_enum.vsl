@@ -1,8 +1,11 @@
 package /ue/codecs/user_defined_enum
 using /ue/bootstrap/codec
 
+EnumByte : CodecAtom { Wire = .ByteProperty }
+
 UserDefinedEnumTail : CodecSchema {
     TargetClass = /Script/Engine.UserDefinedEnum
-    DisplayNames : CodecField { Wire = .MapProperty, Key { Wire = .StrProperty }, Value { Wire = .StrProperty } }
-    CppForm : CodecField { Wire = .ByteProperty, When { MinUE4 = 500 } }
+    Names : CodecField { Wire = .MapProperty, Key { Wire = .NameProperty }, Value { Wire = .Int64Property }, When { Custom = CoreObject, MinCustom = 2 } }
+    CppForm : CodecField { Layout = EnumByte, When { Custom = CoreObject, MinCustom = 2 } }
+    UnderlyingType : CodecField { Layout = EnumByte, When { Custom = FortniteMainBranch, MinCustom = 255 } }
 }

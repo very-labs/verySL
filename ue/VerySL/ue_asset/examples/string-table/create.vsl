@@ -1,0 +1,5 @@
+package /Game/Example/ST_Example
+
+Edit : UEApply { Class = /Script/Engine.StringTable, Steps = [First, Second] }
+First : StringEntry { Key = "Hello", Value = "Hello", Notes = "Title" }
+Second : StringEntry { Key = "Leave", Value = "Exit" }

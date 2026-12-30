@@ -3,6 +3,7 @@
 // the view accessors through a real mapping, where an out-of-range read faults instead of
 // silently returning heap garbage.
 #include "vsl/model/hash.hpp"
+#include "vsl/model/validate.hpp"
 #include "vsl/text/parser.hpp"
 #include "vsl/wire/vslb.hpp"
 
@@ -10,6 +11,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -165,6 +167,50 @@ void test_decode_rejects_hostile_buffers() {
     check(got_min, "INT64_MIN value is preserved exactly");
 }
 
+void test_decode_budget() {
+    const auto bytes = make_encoded().bytes;
+    const auto model = vsl::wire::decode(bytes);
+    const auto count = vsl::validate(model).visited;
+    check(vsl::wire::DecodeOptions{}.max_nodes == vsl::ValidateLimits{}.max_nodes,
+          "decode keeps the default validation budget");
+    check(vsl::wire::decode(bytes, {.max_nodes = count}).structural_equals(model),
+          "decode accepts a model at its exact budget");
+    bool rejected = false;
+    try { (void)vsl::wire::decode(bytes, {.max_nodes = count - 1}); }
+    catch (const std::runtime_error& e) { rejected = std::string(e.what()).ends_with("node budget exceeded"); }
+    check(rejected, "decode rejects a model one node over budget");
+}
+
+void test_data_ref_validation() {
+    auto parsed = vsl::text::parse_text("A = @outer(child = @inner)#sha256:abcd\nB = []\n");
+    const auto bytes = vsl::wire::encode(parsed.model);
+    const auto view = vsl::wire::VslbView::open_verified(bytes);
+    const auto id = view.entry_value_id(view.root_entry_id(0));
+    size_t values = 0, children = 0;
+    for (size_t i = 0; i < rd32(bytes, 12); ++i) {
+        const size_t p = 32 + i * 16;
+        if (!std::memcmp(bytes.data() + p, "VALU", 4)) values = rd32(bytes, p + 8);
+        if (!std::memcmp(bytes.data() + p, "CHLD", 4)) children = rd32(bytes, p + 8);
+    }
+    const auto value = values + 4 + (id - 1) * 16;
+    const auto record = children + 4 + rd32(bytes, value + 4) * 4;
+    auto reject = [&](size_t at, vsl::u32 word) {
+        auto bad = bytes;
+        wr32(bad, at, word);
+        check(!vsl::wire::VslbView::open(bad).verify(), "view rejects invalid data reference");
+        bool threw = false;
+        try { (void)vsl::wire::decode(bad); } catch (const std::runtime_error&) { threw = true; }
+        check(threw, "model rejects invalid data reference");
+    };
+    reject(value + 8, 0);
+    reject(value + 4, UINT32_MAX);
+    for (size_t i = 0; i < 4; ++i) reject(record + i * 4, UINT32_MAX);
+    reject(record + 4, view.tail_body_container(view.entry_tail(view.root_entry_id(1))));
+    auto model = vsl::wire::decode(bytes);
+    model.data_refs[2].params = model.data_refs[1].params;
+    check(!vsl::validate(model).ok, "model rejects cycles through data reference parameters");
+}
+
 void test_view_verify_and_cycle_rejection() {
     Encoded e = make_encoded();
     auto v = vsl::wire::VslbView::open_verified(e.bytes);
@@ -314,6 +360,8 @@ int main() {
     test_inflated_counts_are_safe();
     test_truncated_is_rejected();
     test_decode_rejects_hostile_buffers();
+    test_decode_budget();
+    test_data_ref_validation();
     test_view_verify_and_cycle_rejection();
     std::printf("View safety tests: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;

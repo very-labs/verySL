@@ -10,6 +10,7 @@
 #include <set>
 #include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -179,7 +180,7 @@ void read_node(const PackageData& pkg, const ExportEntry& e, BlueprintNode& node
     } else node.pins_loaded = true;
 }
 
-void resolve_links(BlueprintGraph& graph, Errors& errors) {
+void resolve_links(BlueprintGraph& graph, std::string_view graph_type, Errors& errors) {
     using Key = std::pair<i32, std::string>;
     using Position = std::pair<size_t, size_t>;
     std::map<Key, Position> pins;
@@ -202,9 +203,9 @@ void resolve_links(BlueprintGraph& graph, Errors& errors) {
         }
     }
     for (const auto& key : ambiguous) pins.erase(key);
-    std::set<std::pair<Position, Position>> arcs;
-    // Preserve node, pin and LinkedTo order, including exec fan-out from a single source pin.
-    std::vector<std::pair<Position, Position>> ordered;
+    std::map<std::pair<Position, Position>, size_t> arcs;
+    struct Arc { Position from, to; size_t occurrence; };
+    std::vector<Arc> ordered;
     for (size_t n = 0; n < graph.nodes.size(); ++n) {
         const auto& node = graph.nodes[n];
         for (size_t p = 0; p < node.pins.size(); ++p) {
@@ -213,25 +214,73 @@ void resolve_links(BlueprintGraph& graph, Errors& errors) {
             if (source == pins.end() || source->second != Position{n, p}) continue;
             for (const auto& ref : pin.linked_to) {
                 auto target = pins.find({ref.owner, ref.pin_id});
-                if (target == pins.end()) errors.push_back(node.name + "." + pin.name + ": unresolved pin " + ref.pin_id);
-                else if (!arcs.emplace(source->second, target->second).second) errors.push_back(node.name + ": duplicate connection");
-                else ordered.emplace_back(source->second, target->second);
+                if (target == pins.end()) {
+                    errors.push_back(node.name + "." + pin.name + ": unresolved pin " + ref.pin_id);
+                    continue;
+                }
+                const auto count = ++arcs[{source->second, target->second}];
+                if (count == 2) {
+                    const auto reverse = arcs.find({target->second, source->second});
+                    if (reverse == arcs.end() || reverse->second < 2 || source == target)
+                        errors.push_back(node.name + "." + pin.name + ": duplicate connection to " +
+                                         graph.nodes[target->second.first].name + " (export " + std::to_string(ref.owner) + ")");
+                }
+                if (count == 1 || graph_type == "/Script/NiagaraEditor.NiagaraGraph")
+                    ordered.push_back({source->second, target->second, count});
             }
         }
     }
-    for (const auto& [a, b] : ordered) {
+    for (const auto& [a, b, occurrence] : ordered) {
         const auto& node = graph.nodes[a.first];
         const auto& from = node.pins[a.second];
-        const auto& to = graph.nodes[b.first].pins[b.second];
-        if (!arcs.contains({b, a})) errors.push_back(node.name + "." + from.name + ": one-sided connection");
-        else if (from.direction == to.direction || (from.type.category == "exec") != (to.type.category == "exec")) {
+        const auto& target = graph.nodes[b.first];
+        const auto& to = target.pins[b.second];
+        const auto reverse = arcs.find({b, a});
+        const auto matched = reverse == arcs.end() ? 0 : reverse->second;
+        if (occurrence > matched) {
+            if (occurrence == matched + 1) errors.push_back(node.name + "." + from.name + ": one-sided connection");
+        } else if (from.direction == to.direction) {
             if (a <= b) errors.push_back(node.name + "." + from.name + ": incompatible connection");
         } else if (from.direction == 1) {
-            graph.links.push_back({a.first, a.second, b.first, b.second, from.type.category == "exec"});
+            const bool entry = graph_type == "/Script/AnimGraph.AnimationStateMachineGraph" &&
+                node.class_path == "/Script/AnimGraph.AnimStateEntryNode" && from.name == "Entry" && from.is_exec() &&
+                target.class_path == "/Script/AnimGraph.AnimStateNode" && to.name == "In" && to.type.category == "Transition";
+            if (from.is_exec() != to.is_exec() && !entry)
+                errors.push_back(node.name + "." + from.name + ": incompatible connection");
+            else graph.links.push_back({a.first, a.second, b.first, b.second, from.is_exec()});
         }
     }
 }
 } // namespace
+
+BlueprintGraph read_editor_graph(const PackageData& pkg, i32 page, std::vector<std::string>& errors) {
+    BlueprintGraph graph;
+    const auto* e = exported(pkg, page);
+    if (!e) {
+        errors.push_back("invalid graph reference " + std::to_string(page));
+        return graph;
+    }
+    graph.export_index = page;
+    graph.name = e->object_name;
+    TaggedPropertyBlock block;
+    std::string error;
+    if (!properties(pkg, *e, block, error)) {
+        errors.push_back(graph.name + ": " + error);
+        return graph;
+    }
+    for (const auto index : references(block, "Nodes", graph.name, errors)) {
+        const auto* item = exported(pkg, index);
+        if (!item || item->outer_index != page) {
+            errors.push_back(graph.name + ": invalid Nodes reference " + std::to_string(index));
+            continue;
+        }
+        auto& node = graph.nodes.emplace_back();
+        node.export_index = index;
+        read_node(pkg, *item, node, errors);
+    }
+    resolve_links(graph, asset_object_path(pkg, e->class_index), errors);
+    return graph;
+}
 
 std::vector<BlueprintGraph> extract_blueprint_graphs(const PackageData& pkg, std::vector<std::string>& errors,
                                                      bool include_functions) {
@@ -261,27 +310,9 @@ std::vector<BlueprintGraph> extract_blueprint_graphs(const PackageData& pkg, std
                 errors.push_back(bp.object_name + ": repeated graph " + std::to_string(page));
                 continue;
             }
-            auto& graph = graphs.emplace_back();
+            auto& graph = graphs.emplace_back(read_editor_graph(pkg, page, errors));
             graph.is_function = field == "FunctionGraphs";
-            graph.export_index = page;
             graph.blueprint_index = i32(i + 1);
-            graph.name = e->object_name;
-            TaggedPropertyBlock block;
-            if (!properties(pkg, *e, block, error)) {
-                errors.push_back(graph.name + ": " + error);
-                continue;
-            }
-            for (const auto index : references(block, "Nodes", graph.name, errors)) {
-                const auto* item = exported(pkg, index);
-                if (!item || item->outer_index != page) {
-                    errors.push_back(graph.name + ": invalid Nodes reference " + std::to_string(index));
-                    continue;
-                }
-                auto& node = graph.nodes.emplace_back();
-                node.export_index = index;
-                read_node(pkg, *item, node, errors);
-            }
-            resolve_links(graph, errors);
           }
         }
     }

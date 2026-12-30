@@ -2,6 +2,7 @@
 #include "vsl/ext/ue_asset/blueprint_analysis.hpp"
 #include "vsl/ext/ue_asset/blueprint_graph.hpp"
 #include "vsl/ext/ue_asset/bootstrap_registry.hpp"
+#include <algorithm>
 #include <exception>
 #include <filesystem>
 #include <fstream>
@@ -81,11 +82,17 @@ Snapshot : /ue/bootstrap/reflection/UEReflection {
  Version = 3
  Redirects = [{ Kind = "Class", Old = "/Script/Test.OldRoot", New = "/Script/Test.Root" }]
  Types = [{ Path = "/Script/Test.Native", Kind = "Class", Super = "/Script/Test.Root" }
-          { Path = "/Script/Test.Root", Kind = "Class", Fields = [{ Name = "Score", Kind = "IntProperty" }] }]
+          { Path = "/Script/Test.Root", Kind = "Class", Fields = [{ Name = "Score", Kind = "IntProperty" }] }
+          { Path = "/Script/Test.Row", Kind = "Struct" }
+          { Path = "/Script/Test.Mode", Kind = "Enum" }]
 })",
                          error),
         error);
   ClassOracle oracle(index, &native);
+  check(oracle.is_a("/Script/Test.Mode", "/Script/Test.Mode") == Inheritance::Unknown &&
+        oracle.is_a("/Script/Test.Row", "/Script/Test.Row") == Inheritance::Yes &&
+        oracle.is_a("/Script/Test.Native", "/Script/Test.Row") == Inheritance::Unknown,
+        "reflection distinguishes classes, structs and enums");
   check(oracle.is_a("/Game/Missing.X", "/Game/Missing.X") == Inheritance::Unknown &&
         oracle.is_a("/Plugin/B.Absent", "/Plugin/B.Absent") == Inheritance::Unknown,
         "absent type cannot prove its own identity");
@@ -133,6 +140,9 @@ Snapshot : /ue/bootstrap/reflection/UEReflection {
   check(oracle.is_a("/Game/A.A_C", "/Script/Test.Root") == Inheritance::Unknown,
         "cyclic inheritance");
   index.erase("/Plugin/B");
+  check(oracle.is_a("/Game/A.A_C", "/Plugin/B.B_C") == Inheritance::Yes &&
+        oracle.is_a("/Plugin/B.B_C", "/Plugin/B.B_C") == Inheritance::Unknown,
+        "explicit parent survives unmount but cannot prove its own identity");
   bind_blueprint_members(graphs, index, "/Game/A");
   check(node.function_binding.status == "MissingPackage", "stale binding");
   check(oracle.is_a("/Game/A.A_C", "/Script/Test.Root") == Inheritance::Unknown,
@@ -146,6 +156,8 @@ Snapshot : /ue/bootstrap/reflection/UEReflection {
   auto target = index.resolve("/Game/X.Old");
   check(target.status == Resolution::Found && target.path == "/Game/Z.Old",
         "redirect chain");
+  check(oracle.is_a("/Game/X.Old", "/Script/Test.Root") == Inheritance::Yes,
+        "redirect to class");
   index.put("/Game/Z", redirect("/Game/X", false));
   check(index.resolve("/Game/X.Old").status == Resolution::Cycle,
         "redirect loop");
@@ -158,6 +170,84 @@ Snapshot : /ue/bootstrap/reflection/UEReflection {
   }
   check(rejected && index.resolve("/Game/A.A_C").status == Resolution::Found,
         "failed put preserved old record");
+}
+void declaration_queries() {
+  AssetIndex index;
+  ClassOracle oracle(index);
+  auto entry = [](const std::string &name, i32 cls, i32 parent = 0, i32 outer = 0) {
+    ExportEntry e;
+    e.object_name = name;
+    e.class_index = cls;
+    e.super_index = parent;
+    e.outer_index = outer;
+    return e;
+  };
+  PackageData base;
+  base.imports = {{"", "Class", 0, "Class", "/Script/CoreUObject", false},
+                  {"", "Class", 0, "Function", "/Script/CoreUObject", false},
+                  {"", "Class", 0, "ScriptStruct", "/Script/CoreUObject", false}};
+  base.exports = {entry("Item", -1), entry("Run", -2, 0, 1), entry("Row", -3)};
+  index.put("/Plugin/Base", base);
+  index.put("/Game/Base", base);
+  auto p = child("Item", "/Plugin/Base", "Item");
+  p.imports.push_back({"", "Class", 0, "BlueprintGeneratedClass", "/Script/Engine", false});
+  p.imports.push_back({"", "Class", 0, "Function", "/Script/CoreUObject", false});
+  p.imports.push_back({"", "Function", -2, "Run", "", false});
+  p.imports.push_back({"", "Class", 0, "ScriptStruct", "/Script/CoreUObject", false});
+  p.imports.push_back({"", "ScriptStruct", -1, "Row", "", false});
+  p.imports.push_back({"", "Class", 0, "BlueprintGeneratedClass", "/Script/Other", false});
+  p.exports = {entry("Item", -3, -2), entry("Run", -4, -5, 1), entry("Row", -6, -7),
+               entry("Instance", 1, -2), entry("Default__Item", 1, -2),
+               entry("Unknown_C", -8, -2), entry("BadClass", -3, 3), entry("BadParent", -3, 2),
+               entry("BadImport", -3, -5), entry("BadRow", -3, -7)};
+  p.exports[4].object_flags = 0x10u;
+  index.put("/Game/Derived", p);
+  const auto &record = *index.find("/Game/Derived");
+  const std::string item = "/Game/Derived.Item", run = item + ":Run";
+  check(oracle.is_a(item, "/Plugin/Base.Item") == Inheritance::Yes &&
+        oracle.is_a(item, "/Game/Base.Item") == Inheritance::Unknown &&
+        oracle.is_a(item, item) == Inheritance::Yes,
+        "generated class matches only the declared package");
+  check(record.functions.at(item).contains("Run") && !record.parents.contains(run) &&
+        oracle.is_a(run, run) == Inheritance::Unknown &&
+        oracle.is_a(run, "/Plugin/Base.Item:Run") == Inheritance::Unknown,
+        "override remains a function, not an inherited type");
+  AssetGraph graph(index);
+  const auto incoming = graph.edges("/Plugin/Base.Item:Run", true);
+  check(std::count_if(incoming.begin(), incoming.end(), [&](const AssetReference *ref) {
+          return ref->source == run && ref->kind == ReferenceKind::Super && ref->field == "SuperIndex";
+        }) == 1, "override dependency retains both function paths");
+  for (std::string path : {"/Game/Derived.Instance", "/Game/Derived.Default__Item", "/Game/Derived.Unknown_C"})
+    check(!record.parents.contains(path) && oracle.is_a(path, path) == Inheritance::Unknown &&
+          oracle.is_a(path, "/Plugin/Base.Item") == Inheritance::Unknown, "not a class: " + path);
+  check(oracle.is_a("/Game/Derived.Row", "/Plugin/Base.Row") == Inheritance::Yes &&
+        oracle.is_a("/Game/Derived.BadClass", "/Game/Derived.Row") == Inheritance::Unknown &&
+        oracle.is_a("/Game/Derived.BadClass", "/Plugin/Base.Row") == Inheritance::Unknown &&
+        oracle.is_a("/Game/Derived.BadParent", run) == Inheritance::Unknown,
+        "only compatible declarations participate in inheritance");
+  base.exports.front().class_index = -3;
+  index.put("/Plugin/Base", base);
+  check(oracle.is_a(item, "/Plugin/Base.Item") == Inheritance::Unknown,
+        "resolved struct contradicts imported class");
+  index.put("/Plugin/Base", {});
+  check(oracle.is_a(item, "/Plugin/Base.Item") == Inheritance::Unknown,
+        "missing export in a mounted package");
+  index.erase("/Plugin/Base");
+  check(oracle.is_a(item, "/Plugin/Base.Item") == Inheritance::Yes &&
+        oracle.is_a("/Game/Derived.BadImport", "/Plugin/Base.Item:Run") == Inheritance::Unknown &&
+        oracle.is_a("/Game/Derived.BadRow", "/Plugin/Base.Row") == Inheritance::Unknown,
+        "unloaded imports retain evidence of incompatible parent kinds");
+  auto alias = redirect("/Game/Base", false);
+  alias.exports[0].raw_tail.resize(13);
+  alias.exports[0].raw_tail.insert(alias.exports[0].raw_tail.end(), {2, 0, 0, 0});
+  alias.exports.push_back(entry("New", 0));
+  index.put("/Game/Alias", alias);
+  check(oracle.is_a("/Game/Alias.Old", "/Game/Alias.New") == Inheritance::Yes,
+        "local redirect resolves to a declaration");
+  alias.exports[1].class_index = -2;
+  index.put("/Game/Alias", alias);
+  check(oracle.is_a("/Game/Alias.Old", "/Game/Alias.New") == Inheritance::Unknown,
+        "redirect to an instance cannot prove identity");
 }
 void external_object() {
   AssetIndex index;
@@ -250,6 +340,7 @@ void refresh() {
 } // namespace
 int main() try {
   graph_queries();
+  declaration_queries();
   external_object();
   refresh();
   return 0;

@@ -13,6 +13,8 @@ namespace vsl {
 /// that into a reported failure instead, the same shape FlatBuffers' Verifier uses for
 /// untrusted buffers: an explicit depth ceiling and a total node budget.
 struct ValidateLimits {
+    static constexpr u64 offline_max_nodes = 8'000'000;
+
     u32 max_depth = 8192;
     u64 max_nodes = 4'000'000;
     /// When true, also cycle/depth-check every record in the arenas even if

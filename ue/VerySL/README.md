@@ -6,12 +6,25 @@
 |---|---|---|
 | `VerySL.uplugin` / `Source/VerySLEditor/` | UE 编辑器插件与 Commandlet | 是 |
 | `tools/hooks/` | UBT `PostBuildSteps` 调用的构建钩子 | 否（构建后按需调用） |
-| `tools/scripts/` | Bootstrap 导出、打包与校验脚本 | 否 |
+| `tools/scripts/` | Bootstrap 导出、打包与校验，编辑器资产暂存、核验和发布 | 否 |
 | `tools/cli/` | 离线命令行工具 `vsl-ue`（CMake 构建） | 否 |
-| `tools/tests/` | Python 工具单元测试 | 否 |
+| `tools/tests/` | CLI 与脚本测试，可选的隔离工程 UE 端到端测试 | 否 |
 | `ue_asset/` | 引擎无关的 UE 资产离线解析/改写 C++ 库（[README](ue_asset/README.md)） | 否 |
 
 - 将当前 `VerySL` 目录放到工程的 `Plugins/` 下，由 Unreal Build Tool 构建编辑器插件。
+
+## 用 verySL 改写资产
+
+有原包时，用 `apply-offline` 直接生成新的 `.uasset`，无需运行 UE。下面的[示例计划](ue_asset/examples/string-table/edit.vsl)修改已有 `/Game/Example/ST_Example` 字符串表，要求存在 `Leave` 键且布局支持备注，输出必须尚不存在。
+
+```sh
+tool=build/extensions/ue_asset/vsl-ue
+mkdir -p build/asset-demo
+"$tool" apply-offline ue/VerySL/ue_asset/examples/string-table/edit.vsl \
+  --base "$GAME_CONTENT/Example/ST_Example.uasset" --out build/asset-demo/edited.uasset
+```
+
+[完整操作与验收](ue_asset/docs/asset-plans.md)包括如何用编辑器创建基线、从[归档](ue_asset/docs/baseline.md)直接修改、只读重载候选包，以及蓝图、控件、材质和表格的写入范围。要描述自定义序列化，先用 [CodecAtom](ue_asset/docs/codec-atoms.md) 组合布局，再用 [NativeSet](ue_asset/examples/string-table/native.vsl) 按路径改写已授权的字段。离线改写不生成蓝图字节码或着色器。
 
 ## 项目依赖查询
 
@@ -290,6 +303,23 @@ with open('events.jsonl', encoding='utf-8') as stream:
 
 导出范围为编辑器加载后的 `UbergraphPages`，包括空图。引用的外部资产仅保留路径，不展开函数体或宏。需要直接解析磁盘资产并计算静态可达性时使用下节命令。
 
+### 直接读写资产正文
+
+```sh
+tool=build/extensions/ue_asset/vsl-ue
+"$tool" export "$ASSET" --out build/asset.vsl
+"$tool" export "$ASSET" --view resolved --mount /Game=Content --out build/resolved.vsl
+"$tool" rebuild build/asset.vsl --base "$ASSET" --out build/candidate.uasset
+```
+
+默认按 UE 原名写对象。`using` 按完整包路径去重排序，最外层对象按原名排序，便于比较两个版本。同名时保留外部全路径或用 `./` 限定本包引用。子对象直接嵌套，图上按引脚名连线。
+
+`BP_Example_C : Actor` 表示类继承，`Default__BP_Example_C : BP_Example_C` 表示该类的默认实例，`OtherDesk : Desk` 表示沿用已有对象并只写自己的覆盖。冒号右侧写了父类或原型时，按需在对象前用 `#[{ MetaClass = BlueprintGeneratedClass }]` 或 `#[{ Class = MaterialInstanceConstant }]` 保留实际类型，不占用正文的属性名。见[资产正文与继承](ue_asset/docs/ue-asset-representation-architecture.md)。
+
+想看覆盖后的值，用 `--view resolved`。例如子样式只改了颜色，挂载父包所在的内容目录后，还能看到继承的字体和字号。不指定 `--mount` 就只查本包。这个结果只读，修改和重建仍用默认导出的正文。
+
+`export` 和 `patch` 都默认使用 `--view asset`。保留包头摘要、类型元信息、`using`、对象身份与连线；旧正文和旧差量需从原包重新生成。重建需要原包，地图输出用 `.umap`。查原始导入表和版本用 `export --view package`，查物理字段用 `export --view fields`。实改、依赖准备和撤销见[逐路径写回](ue_asset/docs/offline-path-writes.md)。
+
 ### 查询和导出 EventGraph
 
 `ASSET` 指向未烹饪的蓝图 `.uasset`。以下示例使用上面生成的快照。需要蓝图类继承时，导出快照应包含 `BlueprintGraph` 等编辑器模块，可省略模块筛选。
@@ -301,13 +331,14 @@ snapshot=build/reflection.vsl
 "$tool" defaults "$snapshot" /Script/Engine.RichCurveKey Time
 "$tool" graph "$ASSET" --bootstrap "$snapshot" --out build/events.vsl
 build/vsl check --profile ue/VerySL/ue_asset/profiles/built-in/nodes/event_graph.vsl build/events.vsl
-"$tool" export "$ASSET" --bootstrap "$snapshot" --serialization-view --out build/serialized.vsl
+"$tool" export "$ASSET" --bootstrap "$snapshot" --view diagnostic --out build/serialized.vsl
 ```
 
 - `defaults` 支持 `--index N`、`--subobject CollisionCylinder`，值缺失或不稳定时返回失败。`graph` 可省略 `--bootstrap`。两条命令都接受 `--fork-bootstrap` 和 `--override-bootstrap`。依次加载基础、分支和项目层，类型按完整路径整行替换，默认值按对象或结构体、字段和下标覆盖，重定向按种类和旧路径覆盖。
 - `graph` 默认读取 `UbergraphPages`，`--functions` 包含函数图。每页保留 `Nodes`、`Links` 和 `Entries`，索引从零开始，`Export` 等 UE 包引用沿用原编号。`Links` 以输出端为起点，区分 `.Exec` 和 `.Data`。从入口沿执行线标记 `.Execution`，再逆向追踪数据来源标记 `.Dependency`，其余为 `.Unreached`。这是静态可达性，不模拟运行时分支。
 - 实例引脚优先。`Inferred = true` 表示缺少实例引脚时生成的预览，不生成真实 PinId 或连线。未知节点保留类、GUID、位置和引脚。引脚解码针对优化序列化格式，支持常见文本历史，不执行本地化。遇到不支持的编码、断链或不对称连接，CLI 报错，C++ 提取接口可读取部分结果和诊断。
-- `export` 和 `scan` 使用 `--bootstrap` 后可沿父类匹配 Codec。节点布局按类和版本读取 `Pins`、`UserDefinedPins` 和 `PureState`，剩余字节保留为 `DerivedTailHex`。
+- `export` 和 `scan` 使用 `--bootstrap` 后可沿父类匹配允许继承的 Codec。节点布局按类和版本读取 `Pins`、`UserDefinedPins` 和 `PureState`。上面的 `--view diagnostic` 保留 `DerivedTailHex` 等底层信息，不能保存。写回见[编辑视图与原包重写](ue_asset/README.md#editing-an-existing-package)和[逐类型验证边界](ue_asset/docs/offline-coverage.md)。
+- [字段覆盖表](ue_asset/docs/offline-coverage-fields.csv)分开列出原值编码、实际改值复读、逆改还原和拒绝次数。只读摘要不代表可编辑。使用 `--type obj` 换成非空对象需要匹配的反射与目标类型；绝对偏移可能阻止整包重排。请在隔离副本上写入并用匹配的 UE 编辑器重存复核。
 
 ### UE 括号文本默认值
 

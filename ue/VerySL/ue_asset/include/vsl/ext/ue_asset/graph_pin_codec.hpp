@@ -11,12 +11,23 @@ namespace vsl::ext::ue_asset {
 struct GraphPinRef {
     i32 owner = 0;
     std::string pin_id;
+    bool operator==(const GraphPinRef&) const = default;
 };
 
 struct GraphPinTerminal {
     std::string category, subcategory;
     i32 subcategory_object = 0;
     bool is_const = false, is_weak_pointer = false, is_uobject_wrapper = false;
+    bool operator==(const GraphPinTerminal&) const = default;
+};
+
+struct GraphPinTypeLayout {
+    explicit GraphPinTypeLayout(const PackageSummary& summary)
+        : member(summary.ue4_version >= 355), constant(summary.ue4_version >= 456),
+          wrapper(summary.find_custom_version("ReleaseObject") >= 32),
+          precision(summary.find_custom_version("UE5ReleaseStream") >= 36) {}
+
+    bool member, constant, wrapper, precision;
 };
 
 struct GraphPinType : GraphPinTerminal {
@@ -25,12 +36,23 @@ struct GraphPinType : GraphPinTerminal {
     bool is_reference = false, single_precision = false;
     i32 member_parent = 0;
     std::string member_name, member_guid;
+    bool operator==(const GraphPinType&) const = default;
 };
 
 struct GraphPinText {
     u32 flags = 0;
     u8 history = 255;
     std::string namespace_name, key, table, dev_notes;
+    bool has_invariant_string = false;
+    std::vector<u8> format_payload;
+    bool operator==(const GraphPinText&) const = default;
+};
+
+struct PinWireHints {
+    struct Name { u32 index, number; };
+    struct String { size_t ordinal; std::vector<u8> bytes; };
+    std::vector<Name> names;
+    std::vector<String> noncanonical_strings;
 };
 
 struct PinStringRange {
@@ -53,6 +75,13 @@ struct GraphPin {
     std::string persistent_guid;
     u32 flags = 0;
     PinStringRange default_range;
+    PinWireHints wire;
+
+    bool is_exec() const noexcept {
+        const auto& c = type.category;
+        return c.size() == 4 && (c[0] == 'e' || c[0] == 'E') && (c[1] == 'x' || c[1] == 'X') &&
+               (c[2] == 'e' || c[2] == 'E') && (c[3] == 'c' || c[3] == 'C');
+    }
 };
 
 struct UserPinInfo {
@@ -61,14 +90,24 @@ struct UserPinInfo {
     u8 direction = 0;
     bool has_direction = false;
     PinStringRange default_range;
+    PinWireHints wire;
 };
 
 bool decode_user_pins(const PackageData& pkg, std::span<const u8> bytes, std::vector<UserPinInfo>& pins,
                       size_t& consumed, std::string& error);
 bool decode_graph_string(const PackageData& pkg, std::span<const u8> bytes, std::string& value);
+bool decode_graph_pin_type(const PackageData& pkg, std::span<const u8> bytes, GraphPinType& type,
+                           size_t& consumed, std::string& error);
+bool encode_graph_pin_type(const PackageData& pkg, std::span<const u8> original, const GraphPinType& type,
+                            std::vector<u8>& bytes, std::string& error, std::span<const std::string> new_names = {});
 
 // Starts after the UObject GUID. A derived node may serialize more data after the array.
 bool decode_graph_pins(const PackageData& pkg, std::span<const u8> bytes, std::vector<GraphPin>& pins,
                        size_t& consumed, std::string& error);
+
+bool encode_graph_pins(const PackageData& pkg, std::span<const GraphPin> pins,
+                       std::vector<u8>& bytes, std::string& error);
+bool encode_user_pins(const PackageData& pkg, std::span<const UserPinInfo> pins,
+                      std::vector<u8>& bytes, std::string& error);
 
 }  // namespace vsl::ext::ue_asset

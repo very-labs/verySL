@@ -1,0 +1,9 @@
+package /ue/codecs/blend_space
+using /ue/bootstrap/codec
+
+BlendSpaceTail : CodecSchema {
+    TargetClass = /Script/Engine.BlendSpace
+    Endian = "little"
+
+    SkeletonGuid : CodecField { Wire = .Guid, When { MinUE4 = 338 } }
+}

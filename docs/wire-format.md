@@ -223,9 +223,9 @@ Health = 100
 
 ```text
 0  4  kind   0=null 1=int 2=float 3=string 4=nan 5=inf 6=neginf
-             7=ref 8=container 9=mount 10=entry(app) 11=eval(${ref})
-4  4  lo     int64 低 32 位 / double 低 32 位 / u32 id
-8  4  hi     int64 高 32 位 / double 高 32 位
+             7=ref 8=container 9=mount 10=entry(app) 11=eval(${ref}) 12=dataref
+4  4  lo     int64 低 32 位 / double 低 32 位 / u32 id / CHLD offset
+8  4  hi     int64 高 32 位 / double 高 32 位 / CHLD count
 12 4  reserved = 0
 ```
 
@@ -234,6 +234,7 @@ Health = 100
 - `string`: `lo` 是 StringId。
 - `ref/container/mount/entry`: `lo` 是 ID。
 - `eval`: `lo` 是 RefId（`${ref}` 保形，不求值）。
+- `dataref`: `lo` 指向 `CHLD` 中连续四项，`hi` 固定为 4。依次为定位符 StringId、参数 ContainerId、摘要算法 StringId 和摘要值 StringId。参数必须为圆括号容器，缺省参数、算法或摘要记 0。引用和对应 Value 共用 SpanId；不读取引用指向的数据。
 
 ### 4.6 Type（32 字节 / 8×u32）
 
@@ -287,6 +288,7 @@ Part（16 字节 / 4×u32）：
 - Container 的 `entries`：`offset` + `entry_count`。
 - Tail 的 out targets：`offset` + `count`。
 - Type 的 apply/columns/function：`offset` + `count`。
+- Value 的数据引用：`offset` + `4`。
 - ROOT 的 usings / entries：`offset` + `count`。
 
 **约定**：offset 是 `CHLD` 数组下标，count 独立存放在引用方；段与段之间不要求对齐。
@@ -432,6 +434,8 @@ HASH:
 
 位置寻址使用新的 magic，拒绝旧 `DLT8` 和 `DLT9`，应先同步新基线。当前独立 Patch 流由 `encode_patch` 根据 **`payload_arena` 是否包含元信息声明**选择格式，而不是看原文有没有挂载。无声明写 `DLTA`；有声明写 `DLTB`。两者都先写 magic、基础和目标哈希、字符串表、操作序列和 `raw_arena`。`DLTB` 在 `raw_arena` 之后、`shared_tails` 之前插入 `u32 count` 和 `count` 个 `u32 EntryId`。这些 ID 只索引补丁自身的 arena，不是基础文档的 ID；此处没有 VSLB section header。`DLTA` 不写该段，连空计数也不写。
 
+若 `raw_arena` 的值表含 `dataref`，在其 using 表后写 `u32 count` 和按原 ID 顺序排列的 `count` 组四项记录（字段顺序见 §4.5，不含 0 号哨兵）。值的载荷仍是这个 arena 内的引用 ID。值表不含数据引用时不写这段。紧凑差量不能用标量槽传输数据引用的局部 ID；变更引用时使用容器替换或结构补丁。
+
 以下 `DLT2` 是早期 section 设计，不是当前独立 Patch 的字节布局：
 
 > **为什么不用预序 `EntryId` 定位**：预序 ID 在文档头部插入一条语句就会整体平移 +1，
@@ -508,6 +512,8 @@ DLT3:
 5. 可选 section 的顺序固定：`STRT, REFS, TYPE, VALU, TAIL, MOUN, CONT, ENTR, CHLD, ROOT, META, HASH, SPAN, SRCE, FNAM, INDX, PROF, DELT`。
 6. `model_hash` 用固定种子、固定字段顺序计算；不包含 span/source（否则同一结构不同文件哈希不同）。
 7. 编码器可以省略可选 section；`wire` 与 `full` 是不同 profile，不要求同字节。
+
+节点预算是读取策略，不写入文件。`wire::decode` 按 `ValidateLimits` 默认检查至多 400 万个节点。读取大型离线文档时，可用 `DecodeOptions::max_nodes` 显式选择预算；命令行加载模型使用 `ValidateLimits::offline_max_nodes`（800 万）。改变节点预算不会跳过索引、循环或深度检查。
 
 ---
 

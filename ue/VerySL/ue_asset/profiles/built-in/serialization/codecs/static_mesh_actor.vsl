@@ -1,0 +1,8 @@
+package /ue/codecs/static_mesh_actor
+using /ue/bootstrap/codec
+
+StaticMeshActorTail : CodecSchema {
+    TargetClass = /Script/Engine.StaticMeshActor
+    ExactClassOnly = true
+    bIsCooked : CodecField { Wire = .Custom, CustomOp = ue.actor_editor_flag, When { Custom = UE5SpecialProjectStream, MinCustom = 4 } }
+}

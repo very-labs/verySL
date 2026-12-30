@@ -1,5 +1,6 @@
 #include "vsl/ext/ue_asset/asset_index.hpp"
 #include "vsl/ext/ue_asset/bootstrap_registry.hpp"
+#include "vsl/ext/ue_asset/data_block.hpp"
 #include "vsl/ext/ue_asset/tagged_props.hpp"
 #include <algorithm>
 #include <bit>
@@ -11,6 +12,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <span>
 #include <stdexcept>
@@ -89,6 +91,41 @@ std::string variable_name(const PackageData &p, const TaggedProperty &field) {
   if (id < 0 || std::size_t(id) >= p.names.size() || suffix < 0 || p.names[id] == "None") return {};
   return p.names[id] + (suffix ? "_" + std::to_string(suffix - 1) : "");
 }
+}
+std::optional<AssetRecord::Declaration> AssetRecord::declaration(const PackageData &p, const std::string &cls) {
+  if (cls == "/Script/CoreUObject.Class" ||
+      cls == "/Script/Engine.BlueprintGeneratedClass" ||
+      cls == "/Script/UMG.WidgetBlueprintGeneratedClass" ||
+      cls == "/Script/Engine.AnimBlueprintGeneratedClass" ||
+      cls == "/Script/DisplayCluster.DisplayClusterBlueprintGeneratedClass" ||
+      (p.reflection && p.reflection->is_a(cls, "/Script/CoreUObject.Class")))
+    return Declaration::Class;
+  if (cls == "/Script/CoreUObject.ScriptStruct" || cls == "/Script/Engine.UserDefinedStruct" ||
+      cls == "/Script/CoreUObject.UserDefinedStruct" ||
+      (p.reflection && p.reflection->is_a(cls, "/Script/CoreUObject.ScriptStruct")))
+    return Declaration::Struct;
+  return {};
+}
+namespace {
+using Declaration = AssetRecord::Declaration;
+bool compatible_parent(const PackageData &p, i32 ref, Declaration kind) {
+  std::string cls;
+  if (ref > 0) {
+    const auto pos = static_cast<u32>(ref - 1);
+    if (pos >= p.exports.size()) return false;
+    const auto &parent = p.exports[pos];
+    if (parent.object_flags & 0x10u) return false;
+    if (!parent.class_index) return kind == Declaration::Class;
+    cls = asset_object_path(p, parent.class_index);
+  } else {
+    const auto pos = static_cast<u32>(-(ref + 1));
+    if (pos >= p.imports.size()) return false;
+    const auto &parent = p.imports[pos];
+    cls = (parent.class_package.empty() ? "/Script/CoreUObject" : parent.class_package) +
+          "." + parent.class_name;
+  }
+  return cls == "/Script/CoreUObject.ObjectRedirector" || AssetRecord::declaration(p, cls) == kind;
+}
 AssetRecord extract(const std::string &package, const PackageData &p) {
   AssetRecord record;
   std::map<std::string, i32> active_scripts;
@@ -123,9 +160,13 @@ AssetRecord extract(const std::string &package, const PackageData &p) {
     add(e.super_index, ReferenceKind::Super, "SuperIndex");
     add(e.outer_index, ReferenceKind::Outer, "OuterIndex");
     add(e.template_index, ReferenceKind::Template, "TemplateIndex");
-    if (e.super_index)
-      record.parents[source] = path(e.super_index);
     const auto cls = path(e.class_index);
+    if (auto kind = e.class_index ? AssetRecord::declaration(p, cls) : Declaration::Class;
+        kind && !(e.object_flags & 0x10u)) {
+      record.declarations.emplace(source, *kind);
+      if (e.super_index && compatible_parent(p, e.super_index, *kind))
+        record.parents.emplace(source, path(e.super_index));
+    }
     if (cls == "/Script/CoreUObject.Function" && e.outer_index > 0)
       record.functions[path(e.outer_index)].insert(e.object_name);
     const bool redirect = cls == "/Script/CoreUObject.ObjectRedirector";
@@ -133,15 +174,10 @@ AssetRecord extract(const std::string &package, const PackageData &p) {
       record.redirects[source] = {};
     if (e.raw_tail.empty())
       continue;
-    std::span<const u8> bytes = e.raw_tail;
-    auto end = e.script_end_offset ? e.script_end_offset : bytes.size();
+    std::span<const u8> remaining;
     TaggedPropertyBlock block;
     std::string error;
-    if (end > bytes.size() || e.script_start_offset >= end ||
-        !decode_tagged_properties(
-            p,
-            bytes.subspan(e.script_start_offset, end - e.script_start_offset),
-            block, error)) {
+    if (!read_export_properties(p, e, e.raw_tail, block, remaining, error)) {
       ++record.unread_properties;
       continue;
     }
@@ -211,11 +247,7 @@ AssetRecord extract(const std::string &package, const PackageData &p) {
               ReferenceKind::Hard, prop.name + "[" + std::to_string(j) + "]");
       }
     }
-    auto tail = e.script_end_offset
-                    ? end
-                    : e.script_start_offset + block.bytes_consumed;
-    if (redirect && tail <= bytes.size() && bytes.size() - tail >= 8) {
-      auto remaining = bytes.subspan(tail);
+    if (redirect && remaining.size() >= 8) {
       auto guid = read_ref(remaining);
       if (!((guid == 0 && remaining.size() == 8) ||
             (guid == 1 && remaining.size() == 24)))
@@ -427,11 +459,25 @@ Inheritance ClassOracle::is_a(std::string type, std::string base) const {
       if (auto info = native_->find_type(result.path)) result.path = info->path;
     return result;
   };
+  auto kind_of = [&](const std::string &path) -> std::optional<Declaration> {
+    if (auto record = index_.find(index_.owner(path))) {
+      auto it = record->declarations.find(path);
+      if (it != record->declarations.end()) return it->second;
+    } else if (native_) {
+      if (auto info = native_->find_type(path)) {
+        if (info->kind == "Class") return Declaration::Class;
+        if (info->kind == "Struct") return Declaration::Struct;
+      }
+    }
+    return {};
+  };
   auto target = resolve_type(base);
   if (target.status == Resolution::Invalid ||
       target.status == Resolution::Cycle ||
-      base == AssetIndex::package_of(base))
+      target.path == AssetIndex::package_of(target.path))
     return Inheritance::Unknown;
+  auto kind = kind_of(target.path);
+  if (target.status == Resolution::Found && !kind) return Inheritance::Unknown;
   std::set<std::string> seen;
   for (;;) {
     auto current = resolve_type(type);
@@ -439,8 +485,14 @@ Inheritance ClassOracle::is_a(std::string type, std::string base) const {
         current.status == Resolution::Invalid ||
         !seen.insert(current.path).second)
       return Inheritance::Unknown;
-    if (seen.size() == 1 && current.status != Resolution::Found)
+    if (current.status != Resolution::Found) {
+      if (seen.size() > 1 && current.path == target.path && current.status != Resolution::MissingObject)
+        return Inheritance::Yes;
       return Inheritance::Unknown;
+    }
+    auto current_kind = kind_of(current.path);
+    if (!current_kind || (kind && kind != current_kind)) return Inheritance::Unknown;
+    kind = current_kind;
     if (current.path == target.path)
       return Inheritance::Yes;
     if (auto record = index_.find(index_.owner(current.path))) {

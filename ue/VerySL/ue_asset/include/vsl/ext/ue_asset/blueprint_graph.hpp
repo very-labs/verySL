@@ -45,6 +45,7 @@ struct BlueprintGraph {
 };
 
 // Returns partial graphs on errors. Only resolved, reciprocal connections enter links.
+BlueprintGraph read_editor_graph(const PackageData& pkg, i32 page, std::vector<std::string>& errors);
 std::vector<BlueprintGraph> extract_blueprint_graphs(const PackageData& pkg, std::vector<std::string>& errors,
                                                      bool include_functions = false);
 

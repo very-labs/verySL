@@ -3,6 +3,5 @@ using /ue/bootstrap/codec
 
 DataTableTail : CodecSchema {
     TargetClass = /Script/Engine.DataTable
-    NumRows : CodecField { Wire = .IntProperty }
-    RowData : CodecField { Wire = .Bytes, When { MinUE4 = 500 } }
+    RowData : CodecField { Wire = .Custom, CustomOp = ue.table.rows }
 }

@@ -1,0 +1,20 @@
+package /ue/codecs/material
+using /ue/bootstrap/codec
+
+MaterialTail : CodecSchema {
+    TargetClass = /Script/Engine.Material
+    ExactClassOnly = true
+    Resources : CodecField { Wire = .Custom, CustomOp = ue.material_resources }
+}
+
+MaterialEditorOnlyDataTail : CodecSchema {
+    TargetClass = /Script/Engine.MaterialEditorOnlyData
+    ExactClassOnly = true
+    EditorCache : CodecField { Wire = .Custom, CustomOp = ue.material_editor_cache }
+}
+
+MaterialInstanceEditorOnlyDataTail : CodecSchema {
+    TargetClass = /Script/Engine.MaterialInstanceEditorOnlyData
+    ExactClassOnly = true
+    EditorCache : CodecField { Wire = .Custom, CustomOp = ue.material_editor_cache }
+}

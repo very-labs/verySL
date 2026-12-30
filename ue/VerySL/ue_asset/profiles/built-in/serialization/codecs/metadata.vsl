@@ -1,6 +1,12 @@
 package /ue/codecs/metadata
 using /ue/bootstrap/codec
 
+MetadataEntries : CodecAtom {
+    Wire = .MapProperty
+    Key { Wire = .NameProperty }
+    Value { Wire = .StrProperty }
+}
+
 MetaDataTail : CodecSchema {
     TargetClass = /Script/CoreUObject.MetaData
     Endian = "little"
@@ -8,16 +14,10 @@ MetaDataTail : CodecSchema {
     Objects : CodecField {
         Wire = .MapProperty
         Key { Wire = .PackageIndex }
-        Value {
-            Wire = .MapProperty
-            Key { Wire = .NameProperty }
-            Value { Wire = .StrProperty }
-        }
+        Value = MetadataEntries
     }
     Root : CodecField {
-        Wire = .MapProperty
-        Key { Wire = .NameProperty }
-        Value { Wire = .StrProperty }
+        Layout = MetadataEntries
         When { Custom = EditorObject, MinCustom = 3 }
     }
 }

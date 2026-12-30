@@ -1,0 +1,18 @@
+package /ue/codecs/static_mesh_component
+using /ue/bootstrap/codec
+
+StaticMeshComponentTail : CodecSchema {
+    TargetClass = /Script/Engine.StaticMeshComponent
+    ExactClassOnly = true
+    UCSModifiedProperties : CodecField { Wire = .Custom, CustomOp = ue.ucs_members, When { Custom = FortniteReleaseBranch, MinCustom = 4 } }
+    LODData : CodecField { Wire = .Custom, CustomOp = ue.static_mesh_component_lods }
+    bSerializeAsCookedData : CodecField { Wire = .Custom, CustomOp = ue.actor_editor_flag, When { Custom = FortniteMainBranch, MinCustom = 166 } }
+}
+
+SplineMeshComponentTail : CodecSchema {
+    TargetClass = /Script/Engine.SplineMeshComponent
+    ExactClassOnly = true
+    UCSModifiedProperties : CodecField { Wire = .Custom, CustomOp = ue.ucs_members, When { Custom = FortniteReleaseBranch, MinCustom = 4 } }
+    LODData : CodecField { Wire = .Custom, CustomOp = ue.static_mesh_component_lods }
+    bSerializeAsCookedData : CodecField { Wire = .Custom, CustomOp = ue.actor_editor_flag, When { Custom = FortniteMainBranch, MinCustom = 166 } }
+}

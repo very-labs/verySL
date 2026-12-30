@@ -1,12 +1,14 @@
 #include "vsl/ext/ue_asset/tagged_props.hpp"
+#include "field_codec.hpp"
 #include "vsl/ext/ue_asset/bootstrap_registry.hpp"
+#include "vsl/text/parser.hpp"
 
+#include <algorithm>
 #include <bit>
 #include <cctype>
 #include <cstdio>
 #include <cstring>
 #include <limits>
-#include <sstream>
 #include <unordered_map>
 #include <utility>
 
@@ -32,23 +34,10 @@ std::vector<std::string> TaggedPropertyBlock::projected_keys() const {
 
 namespace {
 
-void write_projected_fields(std::ostringstream& out, const TaggedPropertyBlock& block) {
-    const auto keys = block.projected_keys();
-    out << '{';
-    for (size_t i = 0; i < keys.size(); ++i) {
-        if (i) out << ',';
-        out << ' ' << keys[i] << " = " << block.props[i].vsl_value;
-    }
-    out << " }";
-}
-
 constexpr i32 kUE4ArrayPropertyInnerTags = 282;
 constexpr i32 kUE4StructGuidInPropertyTag = 441;
 constexpr i32 kUE4PropertyGuidInPropertyTag = 503;
 constexpr i32 kUE4PropertyTagSetMapSupport = 509;
-constexpr i32 kUE4AddedSoftObjectPath = 514;
-constexpr i32 kUE5LargeWorldCoordinates = 1004;
-constexpr i32 kUE5SoftObjectPathRemoveAssetPathFNames = 1007;
 constexpr i32 kUE5PropertyTagExtension = 1011;
 constexpr i32 kUE5PropertyTagCompleteTypeName = 1012;
 
@@ -66,44 +55,10 @@ bool get_pod(std::span<const u8> b, size_t& p, T& v) {
     return true;
 }
 
-bool get_fstring(std::span<const u8> b, size_t& p, std::string& out) {
-    i32 len = 0;
-    if (!get_pod<i32>(b, p, len)) return false;
-    if (len == 0) { out.clear(); return true; }
-    if (len < 0) {
-        // UTF-16LE FString
-        size_t chars = static_cast<size_t>(-len);
-        if (chars * 2 > b.size() - p) return false;
-        out.clear();
-        for (size_t i = 0; i < chars; ++i) {
-            u16 ch = 0;
-            std::memcpy(&ch, b.data() + p + i * 2, 2);
-            if (i + 1 == chars && ch == 0) break;
-            if (ch < 0x80) out.push_back(static_cast<char>(ch));
-            else if (ch < 0x800) {
-                out.push_back(static_cast<char>(0xC0 | (ch >> 6)));
-                out.push_back(static_cast<char>(0x80 | (ch & 0x3F)));
-            } else {
-                out.push_back(static_cast<char>(0xE0 | (ch >> 12)));
-                out.push_back(static_cast<char>(0x80 | ((ch >> 6) & 0x3F)));
-                out.push_back(static_cast<char>(0x80 | (ch & 0x3F)));
-            }
-        }
-        p += chars * 2;
-        return true;
-    }
-    size_t n = static_cast<size_t>(len);
-    if (n > b.size() - p) return false;
-    size_t slen = (n > 0 && b[p + n - 1] == 0) ? (n - 1) : n;
-    out.assign(reinterpret_cast<const char*>(b.data() + p), slen);
-    p += n;
-    return true;
-}
-
 bool read_fname(const PackageData& pkg, std::span<const u8> b, size_t& p, std::string& out) {
     u32 idx = 0, num = 0;
     if (!get_pod<u32>(b, p, idx) || !get_pod<u32>(b, p, num)) return false;
-    if (idx >= pkg.names.size()) return false;
+    if (idx >= pkg.names.size() || num > INT32_MAX) return false;
     out = pkg.names[idx];
     if (num > 0) out += "_" + std::to_string(num - 1);
     return true;
@@ -131,17 +86,6 @@ std::string quote_vsl(std::string_view s) {
     return out;
 }
 
-std::string fmt_float(double d) {
-    char buf[64];
-    std::snprintf(buf, sizeof(buf), "%.9g", d);
-    std::string s(buf);
-    if (s.find('.') == std::string::npos && s.find('e') == std::string::npos &&
-        s.find('E') == std::string::npos) {
-        s += ".0";
-    }
-    return s;
-}
-
 std::string resolve_pkg_index(const PackageData& pkg, i32 idx) {
     if (idx == 0) return "null";
     if (idx > 0) {
@@ -151,7 +95,7 @@ std::string resolve_pkg_index(const PackageData& pkg, i32 idx) {
         }
         return quote_vsl("Export:" + std::to_string(idx));
     }
-    size_t ii = static_cast<size_t>(-idx - 1);
+    size_t ii = static_cast<size_t>(-(idx + 1));
     if (ii < pkg.imports.size()) {
         return quote_vsl("Import:" + std::to_string(idx) + ":" + pkg.imports[ii].object_name);
     }
@@ -190,406 +134,12 @@ size_t format_type_node(const std::vector<PropertyTypeNode>& nodes, size_t idx, 
     return next;
 }
 
-struct StructArrayResult {
-    std::vector<TaggedPropertyBlock> items;
-    bool complete = false;
-};
-std::string decode_prop_value(const PackageData& pkg,
-                              const TaggedProperty& prop,
-                              std::span<const u8> payload,
-                              int depth = 0, StructArrayResult* elements = nullptr);
-
 bool decode_ue5_tagged_properties_inner(const PackageData& pkg,
                                         std::span<const u8> export_bytes,
                                         bool expect_control_ext,
                                         int depth,
                                         TaggedPropertyBlock& out,
-                                        std::string& err_out);
-
-bool decode_simple_elem(const PackageData& pkg, std::string_view elem,
-                        std::span<const u8> payload, size_t& p, std::string& out_str) {
-    if (elem == "ObjectProperty" || elem == "WeakObjectProperty") {
-        i32 idx = 0; if (!get_pod<i32>(payload, p, idx)) return false;
-        out_str = resolve_pkg_index(pkg, idx); return true;
-    }
-    if (elem == "IntProperty") {
-        i32 v = 0; if (!get_pod<i32>(payload, p, v)) return false;
-        out_str = std::to_string(v); return true;
-    }
-    if (elem == "UInt32Property") {
-        u32 v = 0; if (!get_pod<u32>(payload, p, v)) return false;
-        out_str = std::to_string(v); return true;
-    }
-    if (elem == "Int64Property") {
-        i64 v = 0; if (!get_pod<i64>(payload, p, v)) return false;
-        out_str = std::to_string(v); return true;
-    }
-    if (elem == "FloatProperty") {
-        float v = 0; if (!get_pod<float>(payload, p, v)) return false;
-        out_str = fmt_float(v); return true;
-    }
-    if (elem == "DoubleProperty") {
-        double v = 0; if (!get_pod<double>(payload, p, v)) return false;
-        out_str = fmt_float(v); return true;
-    }
-    if (elem == "BoolProperty" || elem == "ByteProperty") {
-        u8 v = 0; if (!get_pod<u8>(payload, p, v)) return false;
-        out_str = (elem == "BoolProperty") ? (v ? "true" : "false") : std::to_string(v);
-        return true;
-    }
-    if (elem == "NameProperty" || elem == "EnumProperty") {
-        std::string nm; if (!read_fname(pkg, payload, p, nm)) return false;
-        out_str = quote_vsl(nm); return true;
-    }
-    if (elem == "StrProperty") {
-        std::string s; if (!get_fstring(payload, p, s)) return false;
-        out_str = quote_vsl(s); return true;
-    }
-    return false;
-}
-
-std::string decode_struct_value(const PackageData& pkg,
-                                const TaggedProperty& prop,
-                                std::span<const u8> payload,
-                                int depth) {
-    const std::string struct_name = (prop.type_nodes.size() >= 2) ? prop.type_nodes[1].name : "";
-    size_t p = 0;
-
-    // 1. Common native/binary UE4 & UE5 structs (LWC double precision for UE5 >= 1004; float for legacy)
-    const bool lwc = (pkg.summary.ue5_version >= kUE5LargeWorldCoordinates);
-    if (struct_name == "Guid" && payload.size() == 16) {
-        return quote_vsl(format_ue_guid_from_disk(payload));
-    }
-    if (struct_name == "LinearColor" && payload.size() == 16) {
-        float r = 0, g = 0, b = 0, a = 0;
-        get_pod(payload, p, r); get_pod(payload, p, g); get_pod(payload, p, b); get_pod(payload, p, a);
-        return "{ R = " + fmt_float(r) + ", G = " + fmt_float(g) +
-               ", B = " + fmt_float(b) + ", A = " + fmt_float(a) + " }";
-    }
-    if (struct_name == "Color" && payload.size() == 4) {
-        u8 b = 0, g = 0, r = 0, a = 0;
-        get_pod(payload, p, b); get_pod(payload, p, g); get_pod(payload, p, r); get_pod(payload, p, a);
-        return "{ R = " + std::to_string(r) + ", G = " + std::to_string(g) +
-               ", B = " + std::to_string(b) + ", A = " + std::to_string(a) + " }";
-    }
-    if ((struct_name == "Vector" || struct_name == "Vector3d") && payload.size() == 24) {
-        double x = 0, y = 0, z = 0;
-        get_pod(payload, p, x); get_pod(payload, p, y); get_pod(payload, p, z);
-        return "{ X = " + fmt_float(x) + ", Y = " + fmt_float(y) + ", Z = " + fmt_float(z) + " }";
-    }
-    if ((struct_name == "Vector3f" || (struct_name == "Vector" && !lwc)) && payload.size() == 12) {
-        float x = 0, y = 0, z = 0;
-        get_pod(payload, p, x); get_pod(payload, p, y); get_pod(payload, p, z);
-        return "{ X = " + fmt_float(x) + ", Y = " + fmt_float(y) + ", Z = " + fmt_float(z) + " }";
-    }
-    if ((struct_name == "Rotator" || struct_name == "Rotator3d") && payload.size() == 24) {
-        double pitch = 0, yaw = 0, roll = 0;
-        get_pod(payload, p, pitch); get_pod(payload, p, yaw); get_pod(payload, p, roll);
-        return "{ Pitch = " + fmt_float(pitch) + ", Yaw = " + fmt_float(yaw) + ", Roll = " + fmt_float(roll) + " }";
-    }
-    if ((struct_name == "Rotator3f" || (struct_name == "Rotator" && !lwc)) && payload.size() == 12) {
-        float pitch = 0, yaw = 0, roll = 0;
-        get_pod(payload, p, pitch); get_pod(payload, p, yaw); get_pod(payload, p, roll);
-        return "{ Pitch = " + fmt_float(pitch) + ", Yaw = " + fmt_float(yaw) + ", Roll = " + fmt_float(roll) + " }";
-    }
-    if ((struct_name == "Vector2D" || struct_name == "Vector2d") && payload.size() == 16) {
-        double x = 0, y = 0;
-        get_pod(payload, p, x); get_pod(payload, p, y);
-        return "{ X = " + fmt_float(x) + ", Y = " + fmt_float(y) + " }";
-    }
-    if ((struct_name == "Vector2f" || (struct_name == "Vector2D" && !lwc)) && payload.size() == 8) {
-        float x = 0, y = 0;
-        get_pod(payload, p, x); get_pod(payload, p, y);
-        return "{ X = " + fmt_float(x) + ", Y = " + fmt_float(y) + " }";
-    }
-    if ((struct_name == "Quat" || struct_name == "Quat4d" || struct_name == "Vector4") && payload.size() == 32) {
-        double x = 0, y = 0, z = 0, w = 0;
-        get_pod(payload, p, x); get_pod(payload, p, y); get_pod(payload, p, z); get_pod(payload, p, w);
-        return "{ X = " + fmt_float(x) + ", Y = " + fmt_float(y) +
-               ", Z = " + fmt_float(z) + ", W = " + fmt_float(w) + " }";
-    }
-    if ((struct_name == "Quat4f" || struct_name == "Vector4f" ||
-         ((struct_name == "Quat" || struct_name == "Vector4") && !lwc)) &&
-        payload.size() == 16) {
-        float x = 0, y = 0, z = 0, w = 0;
-        get_pod(payload, p, x); get_pod(payload, p, y); get_pod(payload, p, z); get_pod(payload, p, w);
-        return "{ X = " + fmt_float(x) + ", Y = " + fmt_float(y) +
-               ", Z = " + fmt_float(z) + ", W = " + fmt_float(w) + " }";
-    }
-    if (struct_name == "SoftObjectPath") {
-        if (pkg.summary.ue5_version >= kUE5SoftObjectPathRemoveAssetPathFNames) {
-            std::string pkg_nm, asset_nm, sub;
-            if (read_fname(pkg, payload, p, pkg_nm) && read_fname(pkg, payload, p, asset_nm) &&
-                get_fstring(payload, p, sub) && p == payload.size()) {
-                return "{ Package = " + quote_vsl(pkg_nm) + ", Asset = " + quote_vsl(asset_nm) +
-                       ", SubPath = " + quote_vsl(sub) + " }";
-            }
-        } else if (pkg.summary.ue4_version >= kUE4AddedSoftObjectPath) {
-            std::string asset_path, sub;
-            if (read_fname(pkg, payload, p, asset_path) && get_fstring(payload, p, sub) &&
-                p == payload.size()) {
-                return "{ AssetPath = " + quote_vsl(asset_path) +
-                       ", SubPath = " + quote_vsl(sub) + " }";
-            }
-        } else {
-            std::string asset_path;
-            if (get_fstring(payload, p, asset_path) && p == payload.size()) {
-                return "{ AssetPath = " + quote_vsl(asset_path) + " }";
-            }
-        }
-    }
-
-    // 2. Tagged sub-struct (when HasBinaryOrNativeSerialize (0x08) is NOT set)
-    const bool is_native = (prop.flags & 0x08u) != 0;
-    if (!is_native && depth < 6 && payload.size() >= 8) {
-        TaggedPropertyBlock sub;
-        std::string serr;
-        if (decode_ue5_tagged_properties_inner(pkg, payload, /*expect_control_ext=*/false,
-                                               depth + 1, sub, serr) &&
-            sub.bytes_consumed == payload.size()) {
-            std::ostringstream oss;
-            write_projected_fields(oss, sub);
-            return oss.str();
-        }
-    }
-
-    return quote_vsl("hex:" + bytes_to_hex(payload));
-}
-
-std::string decode_prop_value(const PackageData& pkg,
-                              const TaggedProperty& prop,
-                              std::span<const u8> payload,
-                              int depth, StructArrayResult* elements) {
-    if (prop.type_nodes.empty()) return quote_vsl(bytes_to_hex(payload));
-    const std::string& root_type = prop.type_nodes[0].name;
-    size_t p = 0;
-
-    if (root_type == "BoolProperty") {
-        return prop.bool_val ? "true" : "false";
-    }
-    if (root_type == "StructProperty") {
-        return decode_struct_value(pkg, prop, payload, depth);
-    }
-    if (root_type == "IntProperty" && payload.size() == 4) {
-        i32 v = 0; get_pod(payload, p, v); return std::to_string(v);
-    }
-    if (root_type == "Int8Property" && payload.size() == 1) {
-        std::int8_t v = 0; get_pod(payload, p, v); return std::to_string(v);
-    }
-    if (root_type == "Int16Property" && payload.size() == 2) {
-        std::int16_t v = 0; get_pod(payload, p, v); return std::to_string(v);
-    }
-    if (root_type == "Int64Property" && payload.size() == 8) {
-        i64 v = 0; get_pod(payload, p, v); return std::to_string(v);
-    }
-    if (root_type == "UInt16Property" && payload.size() == 2) {
-        u16 v = 0; get_pod(payload, p, v); return std::to_string(v);
-    }
-    if (root_type == "UInt32Property" && payload.size() == 4) {
-        u32 v = 0; get_pod(payload, p, v); return std::to_string(v);
-    }
-    if (root_type == "UInt64Property" && payload.size() == 8) {
-        u64 v = 0; get_pod(payload, p, v); return std::to_string(v);
-    }
-    if (root_type == "ByteProperty") {
-        if (payload.size() == 1) {
-            u8 v = 0; get_pod(payload, p, v); return std::to_string(v);
-        }
-        if (payload.size() == 8) {
-            std::string nm;
-            if (read_fname(pkg, payload, p, nm)) return quote_vsl(nm);
-        }
-    }
-    if (root_type == "EnumProperty" && payload.size() == 8) {
-        std::string nm;
-        if (read_fname(pkg, payload, p, nm)) return quote_vsl(nm);
-    }
-    if (root_type == "FloatProperty" && payload.size() == 4) {
-        float v = 0; get_pod(payload, p, v); return fmt_float(v);
-    }
-    if (root_type == "DoubleProperty" && payload.size() == 8) {
-        double v = 0; get_pod(payload, p, v); return fmt_float(v);
-    }
-    if (root_type == "StrProperty") {
-        std::string s;
-        if (get_fstring(payload, p, s) && p == payload.size()) return quote_vsl(s);
-    }
-    if (root_type == "NameProperty" && payload.size() == 8) {
-        std::string nm;
-        if (read_fname(pkg, payload, p, nm)) return quote_vsl(nm);
-    }
-    if ((root_type == "ObjectProperty" || root_type == "WeakObjectProperty") && payload.size() == 4) {
-        i32 idx = 0; get_pod(payload, p, idx); return resolve_pkg_index(pkg, idx);
-    }
-    if (root_type == "ArrayProperty" && prop.type_nodes.size() >= 2) {
-        const std::string& elem = prop.type_nodes[1].name;
-        u32 cnt = 0;
-        if (get_pod<u32>(payload, p, cnt) && cnt <= 4096) {
-            if (cnt == 0 && p == payload.size()) {
-                if (elements) elements->complete = true;
-                return "[]";
-            }
-            if (elem == "StructProperty" && depth < 6) {
-                std::string elem_struct_name;
-                if (prop.is_legacy_tag) {
-                    // Legacy UE4 / UE5.0-5.3 ArrayProperty(StructProperty) has a leading inner FPropertyTag
-                    std::string inner_nm, inner_ty;
-                    i32 inner_sz = 0, inner_idx = 0;
-                    if (!read_fname(pkg, payload, p, inner_nm) ||
-                        !read_fname(pkg, payload, p, inner_ty) ||
-                        inner_ty != "StructProperty" ||
-                        !get_pod<i32>(payload, p, inner_sz) ||
-                        !get_pod<i32>(payload, p, inner_idx) ||
-                        !read_fname(pkg, payload, p, elem_struct_name)) {
-                        return quote_vsl("hex:" + bytes_to_hex(payload));
-                    }
-                    if (pkg.summary.ue4_version >= kUE4StructGuidInPropertyTag) {
-                        if (p + 16 > payload.size()) return quote_vsl("hex:" + bytes_to_hex(payload));
-                        p += 16;
-                    }
-                    if (pkg.summary.ue4_version >= kUE4PropertyGuidInPropertyTag) {
-                        u8 hg = 0;
-                        if (!get_pod<u8>(payload, p, hg)) return quote_vsl("hex:" + bytes_to_hex(payload));
-                        if (hg != 0) {
-                            if (p + 16 > payload.size()) return quote_vsl("hex:" + bytes_to_hex(payload));
-                            p += 16;
-                        }
-                    }
-                    if (pkg.summary.ue5_version >= kUE5PropertyTagExtension) {
-                        u8 ext = 0;
-                        if (!get_pod<u8>(payload, p, ext)) return quote_vsl("hex:" + bytes_to_hex(payload));
-                        if ((ext & 0x02u) != 0) { if (p + 2 > payload.size()) return quote_vsl("hex:" + bytes_to_hex(payload)); p += 2; }
-                        if ((ext & 0x04u) != 0) { if (p + 1 > payload.size()) return quote_vsl("hex:" + bytes_to_hex(payload)); p += 1; }
-                    }
-                } else if (prop.type_nodes.size() >= 3) {
-                    elem_struct_name = prop.type_nodes[2].name;
-                }
-
-                const bool lwc = (pkg.summary.ue5_version >= kUE5LargeWorldCoordinates);
-                size_t fixed_sz = 0;
-                if (elem_struct_name == "Guid" || elem_struct_name == "LinearColor") fixed_sz = 16;
-                else if (elem_struct_name == "Color") fixed_sz = 4;
-                else if (elem_struct_name == "Vector" || elem_struct_name == "Rotator") fixed_sz = lwc ? 24 : 12;
-                else if (elem_struct_name == "Vector3d" || elem_struct_name == "Rotator3d") fixed_sz = 24;
-                else if (elem_struct_name == "Vector3f" || elem_struct_name == "Rotator3f") fixed_sz = 12;
-                else if (elem_struct_name == "Vector2D") fixed_sz = lwc ? 16 : 8;
-                else if (elem_struct_name == "Vector2d") fixed_sz = 16;
-                else if (elem_struct_name == "Vector2f") fixed_sz = 8;
-                else if (elem_struct_name == "Quat" || elem_struct_name == "Vector4") fixed_sz = lwc ? 32 : 16;
-
-                std::ostringstream oss;
-                oss << "[";
-                bool ok = true;
-                if (fixed_sz > 0 && cnt * fixed_sz == payload.size() - p) {
-                    TaggedProperty elem_prop;
-                    elem_prop.type_nodes = {{"StructProperty", 1}, {elem_struct_name, 0}};
-                    elem_prop.flags = 0x08u;
-                    for (u32 i = 0; i < cnt; ++i) {
-                        if (i > 0) oss << ", ";
-                        oss << decode_struct_value(pkg, elem_prop, payload.subspan(p, fixed_sz), depth + 1);
-                        p += fixed_sz;
-                    }
-                } else {
-                    for (u32 i = 0; i < cnt; ++i) {
-                        if (i > 0) oss << ", ";
-                        TaggedPropertyBlock sub;
-                        std::string serr;
-                        if (!decode_ue5_tagged_properties_inner(pkg, payload.subspan(p),
-                                                                /*expect_control_ext=*/false,
-                                                                depth + 1, sub, serr)) {
-                            ok = false;
-                            break;
-                        }
-                        write_projected_fields(oss, sub);
-                        p += sub.bytes_consumed;
-                        if (elements) elements->items.push_back(std::move(sub));
-                    }
-                }
-                if (ok && p == payload.size()) {
-                    if (elements) elements->complete = elements->items.size() == cnt;
-                    oss << "]";
-                    return oss.str();
-                }
-            } else {
-                std::ostringstream oss;
-                oss << "[";
-                bool ok = true;
-                for (u32 i = 0; i < cnt; ++i) {
-                    if (i > 0) oss << ", ";
-                    std::string es;
-                    if (!decode_simple_elem(pkg, elem, payload, p, es)) { ok = false; break; }
-                    oss << es;
-                }
-                if (ok && p == payload.size()) {
-                    oss << "]";
-                    return oss.str();
-                }
-            }
-        }
-    }
-    if (root_type == "SetProperty" && prop.type_nodes.size() >= 2) {
-        const std::string& elem = prop.type_nodes[1].name;
-        u32 num_removed = 0, cnt = 0;
-        if (get_pod<u32>(payload, p, num_removed) && num_removed == 0 &&
-            get_pod<u32>(payload, p, cnt) && cnt <= 4096) {
-            std::ostringstream oss;
-            oss << "[";
-            bool ok = true;
-            for (u32 i = 0; i < cnt; ++i) {
-                if (i > 0) oss << ", ";
-                std::string es;
-                if (!decode_simple_elem(pkg, elem, payload, p, es)) { ok = false; break; }
-                oss << es;
-            }
-            if (ok && p == payload.size()) {
-                oss << "]";
-                return oss.str();
-            }
-        }
-    }
-    if (root_type == "MapProperty" && prop.type_nodes.size() >= 3) {
-        const std::string& key_ty = prop.type_nodes[1].name;
-        // Skip inner nodes of key_ty to find val_ty
-        size_t val_idx = 2;
-        i32 skip = prop.type_nodes[1].inner_count;
-        while (skip > 0 && val_idx < prop.type_nodes.size()) {
-            skip = skip - 1 + prop.type_nodes[val_idx].inner_count;
-            ++val_idx;
-        }
-        if (val_idx < prop.type_nodes.size()) {
-            const std::string& val_ty = prop.type_nodes[val_idx].name;
-            u32 num_removed = 0, cnt = 0;
-            if (get_pod<u32>(payload, p, num_removed) && num_removed == 0 &&
-                get_pod<u32>(payload, p, cnt) && cnt <= 4096) {
-                std::ostringstream oss;
-                oss << "[";
-                bool ok = true;
-                for (u32 i = 0; i < cnt; ++i) {
-                    if (i > 0) oss << ", ";
-                    std::string ks, vs;
-                    if (!decode_simple_elem(pkg, key_ty, payload, p, ks) ||
-                        !decode_simple_elem(pkg, val_ty, payload, p, vs)) {
-                        ok = false;
-                        break;
-                    }
-                    oss << "{ key = " << ks << ", val = " << vs << " }";
-                }
-                if (ok && p == payload.size()) {
-                    oss << "]";
-                    return oss.str();
-                }
-            }
-        }
-    }
-    return quote_vsl("hex:" + bytes_to_hex(payload));
-}
-
-bool decode_ue5_tagged_properties_inner(const PackageData& pkg,
-                                        std::span<const u8> export_bytes,
-                                        bool expect_control_ext,
-                                        int depth,
-                                        TaggedPropertyBlock& out,
-                                        std::string& err_out) {
+                                        std::string& err_out, bool project = true) {
     out = {};
     const bool legacy_tag = (pkg.summary.ue5_version < kUE5PropertyTagCompleteTypeName);
     const i32 ue4_ver = pkg.summary.ue4_version;
@@ -678,8 +228,8 @@ bool decode_ue5_tagged_properties_inner(const PackageData& pkg,
                 prop.value_offset = p;
                 prop.value_size = 1;
                 u8 bv = 0;
-                if (!get_pod<u8>(export_bytes, p, bv)) {
-                    err_out = "truncated legacy BoolProperty value for " + prop.name;
+                if (!get_pod<u8>(export_bytes, p, bv) || bv > 1) {
+                    err_out = "invalid legacy BoolProperty value for " + prop.name;
                     return false;
                 }
                 prop.bool_val = (bv != 0);
@@ -722,7 +272,7 @@ bool decode_ue5_tagged_properties_inner(const PackageData& pkg,
 
             if (ue4_ver >= kUE4PropertyGuidInPropertyTag) {
                 u8 has_guid = 0;
-                if (!get_pod<u8>(export_bytes, p, has_guid)) {
+                if (!get_pod<u8>(export_bytes, p, has_guid) || has_guid > 1) {
                     err_out = "truncated legacy HasPropertyGuid for " + prop.name;
                     return false;
                 }
@@ -783,30 +333,32 @@ bool decode_ue5_tagged_properties_inner(const PackageData& pkg,
             if (pr.type_nodes.empty()) return false;
             const std::string& rt = pr.type_nodes[0].name;
             if (rt == "BoolProperty") return true;
-            if (rt == "Int8Property" || rt == "Int16Property" || rt == "IntProperty" ||
-                rt == "Int64Property" || rt == "UInt16Property" || rt == "UInt32Property" ||
-                rt == "UInt64Property" || rt == "FloatProperty" || rt == "DoubleProperty") {
-                return pr.value_size > 0;
-            }
-            if (rt == "ByteProperty") return pr.value_size == 1;  // numeric byte only (not 8B FName enum)
+            if (rt != "StructProperty" && pr.type_nodes.size() != 1) return false;
+            if (rt == "ByteProperty" || rt == "Int8Property") return pr.value_size == 1;
+            if (rt == "Int16Property" || rt == "UInt16Property") return pr.value_size == 2;
+            if (rt == "IntProperty" || rt == "UInt32Property" || rt == "FloatProperty") return pr.value_size == 4;
+            if (rt == "Int64Property" || rt == "UInt64Property" || rt == "DoubleProperty") return pr.value_size == 8;
             if (rt == "StructProperty" && pr.type_nodes.size() >= 2) {
+                if (pr.type_nodes[0].inner_count != 1 || pr.type_nodes[1].inner_count > 1 ||
+                    (pr.type_nodes.size() != 2 && (pr.type_nodes.size() != 3 || pr.type_nodes[2].name != "/Script/CoreUObject"))) return false;
                 const std::string& sn = pr.type_nodes[1].name;
-                if (sn == "Color" && pr.value_size == 4) return true;
-                if (sn == "LinearColor" && pr.value_size == 16) return true;
-                if ((sn == "Vector" || sn == "Vector3d" || sn == "Vector3f" ||
-                     sn == "Rotator" || sn == "Rotator3d" || sn == "Rotator3f") &&
-                    (pr.value_size == 12 || pr.value_size == 24)) return true;
-                if ((sn == "Vector2D" || sn == "Vector2d" || sn == "Vector2f") &&
-                    (pr.value_size == 8 || pr.value_size == 16)) return true;
-                if ((sn == "Quat" || sn == "Quat4d" || sn == "Quat4f" ||
-                     sn == "Vector4" || sn == "Vector4f") &&
-                    (pr.value_size == 16 || pr.value_size == 32)) return true;
+                if (sn == "Color") return pr.value_size == 4;
+                if (sn == "LinearColor") return pr.value_size == 16;
+                const size_t width = sn.ends_with('f') ? 4 : sn.ends_with('d') || ue5_ver >= 1004 ? 8 : 4;
+                if (sn == "Vector" || sn == "Vector3d" || sn == "Vector3f" ||
+                    sn == "Rotator" || sn == "Rotator3d" || sn == "Rotator3f") return pr.value_size == 3 * width;
+                if (sn == "Vector2D" || sn == "Vector2d" || sn == "Vector2f") return pr.value_size == 2 * width;
+                if (sn == "Quat" || sn == "Quat4d" || sn == "Quat4f" || sn == "Vector4" || sn == "Vector4d" ||
+                    sn == "Vector4f") return pr.value_size == 4 * width;
             }
             return false;
         };
 
         const bool is_bool = (!prop.type_nodes.empty() && prop.type_nodes[0].name == "BoolProperty");
         const bool skipped = (!legacy_tag && (prop.flags & 0x20u) != 0);
+        if (prop.array_index < 0 || (is_bool && prop.size != 0)) {
+            err_out = "invalid index or boolean tag size for " + prop.name; return false;
+        }
         if (!is_bool && !skipped) {
             size_t sz = static_cast<size_t>(prop.size);
             if (sz > export_bytes.size() - p) {
@@ -817,12 +369,15 @@ bool decode_ue5_tagged_properties_inner(const PackageData& pkg,
             prop.value_size = sz;
             auto payload = export_bytes.subspan(p, sz);
             prop.raw_value.assign(payload.begin(), payload.end());
-            prop.vsl_value = decode_prop_value(pkg, prop, payload, depth);
+            if (project && !field_detail::project(pkg, prop, depth, prop.vsl_value, &prop.has_opaque_children)) {
+                prop.opaque_value = true;
+                prop.vsl_value = quote_vsl("hex:" + bytes_to_hex(payload));
+            }
             prop.is_in_place_patchable = check_fixed_width(prop);
             p += sz;
-        } else if (is_bool) {
+        } else if (is_bool && !skipped) {
             prop.vsl_value = prop.bool_val ? "true" : "false";
-            prop.is_in_place_patchable = true;
+            prop.is_in_place_patchable = prop.size == 0 && prop.type_nodes.size() == 1;
         } else {
             prop.vsl_value = "null";
         }
@@ -837,16 +392,20 @@ bool decode_ue5_tagged_properties_inner(const PackageData& pkg,
 
 }  // namespace
 
-bool decode_struct_array(const PackageData& pkg, const TaggedProperty& prop,
-                         std::vector<TaggedPropertyBlock>& elements) {
-    elements.clear();
-    if (prop.type_nodes.size() < 2 || prop.type_nodes[0].name != "ArrayProperty" ||
-        prop.type_nodes[1].name != "StructProperty") return false;
-    StructArrayResult decoded;
-    decode_prop_value(pkg, prop, prop.raw_value, 0, &decoded);
-    if (!decoded.complete) return false;
-    elements.swap(decoded.items);
-    return true;
+std::string field_detail::quote(std::string_view s) { return quote_vsl(s); }
+
+std::string field_detail::object_ref(const PackageData& pkg, i32 index) {
+    return resolve_pkg_index(pkg, index);
+}
+
+bool field_detail::read_fields(const PackageData& pkg, std::span<const u8> bytes,
+                               TaggedPropertyBlock& out, std::string& err_out) {
+    return decode_ue5_tagged_properties_inner(pkg, bytes, false, 1, out, err_out, false);
+}
+
+bool decode_struct_fields(const PackageData& pkg, std::span<const u8> bytes,
+                          TaggedPropertyBlock& out, std::string& err_out) {
+    return decode_ue5_tagged_properties_inner(pkg, bytes, false, 1, out, err_out);
 }
 
 bool decode_tagged_properties(const PackageData& pkg,
@@ -916,6 +475,42 @@ std::vector<u8> encode_fstring_bytes(std::string_view utf8) {
     return out;
 }
 
+static bool editable_path(const TaggedPropertyBlock& block, std::string_view path,
+                          std::string_view head, std::string& error) {
+    if (head.empty() || path.ends_with('.') ||
+        std::ranges::count_if(block.props, [&](const auto& p) { return p.name == head; }) != 1) {
+        error = "invalid, missing or ambiguous property: " + std::string(head); return false;
+    }
+    return true;
+}
+
+static bool validate_raw_value(const PackageData& pkg, const TaggedProperty& p, std::span<const u8> bytes,
+                               std::string& error) {
+    if (bytes.size() > size_t(INT32_MAX) || p.is_layout_selector() || p.opaque_value ||
+        !p.reflected_type.empty() || (p.flags & 0x20)) {
+        error = "protected or invalid property: " + p.name; return false;
+    }
+    if (std::ranges::equal(bytes, p.raw_value)) return true;
+    if (p.is_object_reference() && std::ranges::any_of(bytes, [](u8 v) { return v != 0; })) {
+        error = "object assignment requires an owning export: " + p.name; return false;
+    }
+    TaggedProperty candidate = p;
+    candidate.raw_value.assign(bytes.begin(), bytes.end());
+    candidate.size = static_cast<i32>(bytes.size());
+    candidate.value_size = bytes.size();
+    std::string value;
+    if (!field_detail::project(pkg, candidate, 0, value)) { error = "invalid raw property value: " + p.name; return false; }
+    const auto parsed = text::parse_text("Value = " + value);
+    const auto& m = parsed.model;
+    std::vector<u8> check;
+    if (parsed.diags.has_errors() || m.root_entries.size() != 1 ||
+        !encode_field_value(pkg, p, m, m.value_of_entry(m.root_entries.front()), check, error) ||
+        !std::ranges::equal(bytes, check)) {
+        error = "raw bytes do not match an allowed field edit: " + p.name; return false;
+    }
+    return true;
+}
+
 static bool patch_tagged_property_inner(const PackageData& pkg,
                                         std::span<u8> slice,
                                         bool expect_control_ext,
@@ -935,8 +530,14 @@ static bool patch_tagged_property_inner(const PackageData& pkg,
     const std::string_view head = (dot == std::string_view::npos) ? prop_path : prop_path.substr(0, dot);
     const std::string_view rest = (dot == std::string_view::npos) ? std::string_view{} : prop_path.substr(dot + 1);
 
+    if (!editable_path(blk, prop_path, head, err_out)) return false;
     for (const auto& pr : blk.props) {
         if (pr.name != head) continue;
+        if (pr.opaque_value || pr.is_layout_selector() || (pr.flags & 0x20u) ||
+            (!rest.empty() && ((pr.flags & 0x08u) || field_detail::protected_struct(pr.type_nodes)))) {
+            err_out = "cannot edit skipped tags or descend through native serialization";
+            return false;
+        }
         if (!rest.empty()) {
             if (pr.type_nodes.empty() || pr.type_nodes[0].name != "StructProperty") {
                 err_out = "property '" + pr.name + "' is not a StructProperty";
@@ -961,8 +562,8 @@ static bool patch_tagged_property_inner(const PackageData& pkg,
         }
         const bool is_bool = (!pr.type_nodes.empty() && pr.type_nodes[0].name == "BoolProperty");
         if (is_bool) {
-            if (new_value_bytes.size() != 1) {
-                err_out = "BoolProperty in-place patch expects 1 byte";
+            if (new_value_bytes.size() != 1 || new_value_bytes[0] > 1) {
+                err_out = "BoolProperty in-place patch expects 0 or 1";
                 return false;
             }
             const bool val = (new_value_bytes[0] != 0);
@@ -980,7 +581,8 @@ static bool patch_tagged_property_inner(const PackageData& pkg,
                       std::to_string(new_value_bytes.size()) + ")";
             return false;
         }
-        std::memcpy(slice.data() + pr.value_offset, new_value_bytes.data(), pr.value_size);
+        if (!validate_raw_value(pkg, pr, new_value_bytes, err_out)) return false;
+        std::memmove(slice.data() + pr.value_offset, new_value_bytes.data(), pr.value_size);
         return true;
     }
 
@@ -1016,8 +618,14 @@ static bool rewrite_tagged_property_inner(const PackageData& pkg,
     const std::string_view head = (dot == std::string_view::npos) ? prop_path : prop_path.substr(0, dot);
     const std::string_view rest = (dot == std::string_view::npos) ? std::string_view{} : prop_path.substr(dot + 1);
 
+    if (!editable_path(blk, prop_path, head, err_out)) return false;
     for (const auto& pr : blk.props) {
         if (pr.name != head) continue;
+        if (pr.opaque_value || pr.is_layout_selector() || (pr.flags & 0x20u) ||
+            (!rest.empty() && ((pr.flags & 0x08u) || field_detail::protected_struct(pr.type_nodes)))) {
+            err_out = "cannot edit skipped tags or descend through native serialization";
+            return false;
+        }
         if (!rest.empty()) {
             if (pr.type_nodes.empty() || pr.type_nodes[0].name != "StructProperty") {
                 err_out = "property '" + pr.name + "' is not a StructProperty";
@@ -1051,6 +659,7 @@ static bool rewrite_tagged_property_inner(const PackageData& pkg,
             err_out = "rewritten property payload exceeds int32 max";
             return false;
         }
+        if (!validate_raw_value(pkg, pr, new_value_bytes, err_out)) return false;
         out_slice.clear();
         out_slice.reserve(slice.size() - pr.value_size + new_value_bytes.size());
         out_slice.insert(out_slice.end(), slice.begin(),
@@ -1074,8 +683,10 @@ bool rewrite_tagged_property(const PackageData& pkg,
                              std::span<const u8> new_value_bytes,
                              std::vector<u8>& out_export_bytes,
                              std::string& err_out) {
-    return rewrite_tagged_property_inner(pkg, export_bytes, true, prop_path, new_value_bytes, 0,
-                                         out_export_bytes, err_out);
+    std::vector<u8> candidate;
+    if (!rewrite_tagged_property_inner(pkg, export_bytes, true, prop_path, new_value_bytes, 0, candidate, err_out)) return false;
+    out_export_bytes.swap(candidate);
+    return true;
 }
 
 namespace {
@@ -1236,22 +847,31 @@ bool encode_array_property_payload(const PackageData& pkg,
                                    const std::vector<std::vector<u8>>& elements,
                                    std::vector<u8>& out, std::string& err_out,
                                    const PropertyWriteSpec* legacy_struct_tag) {
-    if (elements.size() > static_cast<size_t>(std::numeric_limits<u32>::max())) {
-        err_out = "array element count exceeds uint32 max";
+    if (elements.size() > static_cast<size_t>(std::numeric_limits<i32>::max())) {
+        err_out = "array element count exceeds int32 max";
         return false;
     }
-    out.clear();
-    append_pod<u32>(out, static_cast<u32>(elements.size()));
+    std::vector<u8> result;
+    append_pod<i32>(result, static_cast<i32>(elements.size()));
     if (legacy_struct_tag && pkg.summary.ue5_version < kUE5PropertyTagCompleteTypeName) {
-        PropertyWriteSpec hdr = *legacy_struct_tag;
-        hdr.payload.clear();
-        std::vector<u8> hdr_bytes;
-        if (!encode_tagged_property(pkg, hdr, hdr_bytes, err_out)) return false;
-        out.insert(out.end(), hdr_bytes.begin(), hdr_bytes.end());
+        if (legacy_struct_tag->type_nodes.empty() || legacy_struct_tag->type_nodes.front().name != "StructProperty" ||
+            !legacy_struct_tag->payload.empty()) {
+            err_out = "expected an empty legacy struct element tag"; return false;
+        }
+        auto inner = *legacy_struct_tag;
+        for (const auto& elem : elements) {
+            if (elem.size() > size_t(std::numeric_limits<i32>::max()) - inner.payload.size()) {
+                err_out = "legacy array payload exceeds int32 max"; return false;
+            }
+            inner.payload.insert(inner.payload.end(), elem.begin(), elem.end());
+        }
+        std::vector<u8> encoded;
+        if (!encode_tagged_property(pkg, inner, encoded, err_out)) return false;
+        result.insert(result.end(), encoded.begin(), encoded.end());
+    } else {
+        for (const auto& elem : elements) result.insert(result.end(), elem.begin(), elem.end());
     }
-    for (const auto& elem : elements) {
-        out.insert(out.end(), elem.begin(), elem.end());
-    }
+    out.swap(result);
     return true;
 }
 
@@ -1302,8 +922,9 @@ bool encode_tagged_property(const PackageData& pkg,
                             const PropertyWriteSpec& spec,
                             std::vector<u8>& out,
                             std::string& err_out) {
-    if (spec.name.empty() || spec.type_nodes.empty()) {
-        err_out = "PropertyWriteSpec requires non-empty name and type_nodes";
+    if (spec.name.empty() || is_none_name(spec.name) || spec.array_index < 0 || spec.type_nodes.empty() ||
+        spec.type_nodes.size() > 128) {
+        err_out = "PropertyWriteSpec requires a valid name, index and type_nodes";
         return false;
     }
     if (spec.payload.size() > static_cast<size_t>(std::numeric_limits<i32>::max())) {
@@ -1315,6 +936,9 @@ bool encode_tagged_property(const PackageData& pkg,
     const i32 ue5_ver = pkg.summary.ue5_version;
     const std::string& root_type = spec.type_nodes[0].name;
     const bool is_bool = (root_type == "BoolProperty");
+    if (is_bool && (!spec.payload.empty() || spec.type_nodes.size() != 1 || spec.type_nodes[0].inner_count != 0)) {
+        err_out = "BoolProperty requires a single tag and no payload"; return false;
+    }
 
     out.clear();
     if (!append_fname(pkg, out, spec.name, 0, err_out)) return false;
@@ -1390,6 +1014,9 @@ bool encode_tagged_property(const PackageData& pkg,
     } else {
         i32 remaining = 1;
         for (const auto& node : spec.type_nodes) {
+            if (!remaining || node.inner_count < 0 || node.inner_count > 64 || node.name.empty()) {
+                err_out = "invalid FPropertyTypeName tree for '" + spec.name + "'"; return false;
+            }
             if (!append_fname(pkg, out, node.name, 0, err_out)) return false;
             append_pod<i32>(out, node.inner_count);
             remaining = remaining - 1 + node.inner_count;
@@ -1430,21 +1057,34 @@ bool add_or_replace_tagged_property(const PackageData& pkg,
     }
     std::vector<u8> encoded;
     if (!encode_tagged_property(pkg, spec, encoded, err_out)) return false;
-
+    TaggedProperty added;
+    added.name = spec.name;
+    added.type_nodes = spec.type_nodes;
+    if (added.is_layout_selector() || (spec.flags & 0x20) ||
+        std::ranges::count_if(blk.props, [&](const auto& p) { return p.name == spec.name && p.array_index == spec.array_index; }) > 1) {
+        err_out = "cannot add or replace a protected or ambiguous property"; return false;
+    }
+    std::vector<u8> candidate;
     for (const auto& pr : blk.props) {
         if (pr.name == spec.name && pr.array_index == spec.array_index) {
+            if (!pr.can_remove() || !std::ranges::equal(pr.type_nodes, spec.type_nodes, [](const auto& a, const auto& b) {
+                return a.name == b.name && a.inner_count == b.inner_count;
+            }) || pr.prop_guid != spec.prop_guid || (pr.flags & ~0x13u) != (spec.flags & ~0x13u) ||
+                (pr.type_display != "BoolProperty" && !validate_raw_value(pkg, pr, spec.payload, err_out))) {
+                err_out = "unsupported replacement or property identity change: " + pr.name; return false;
+            }
             if (pr.tag_offset > pr.total_end_offset || pr.total_end_offset > export_bytes.size()) {
                 err_out = "existing property byte range out of bounds";
                 return false;
             }
-            out_export_bytes.clear();
-            out_export_bytes.reserve(export_bytes.size() - (pr.total_end_offset - pr.tag_offset) + encoded.size());
-            out_export_bytes.insert(out_export_bytes.end(), export_bytes.begin(),
+            candidate.reserve(export_bytes.size() - (pr.total_end_offset - pr.tag_offset) + encoded.size());
+            candidate.insert(candidate.end(), export_bytes.begin(),
                                     export_bytes.begin() + static_cast<std::ptrdiff_t>(pr.tag_offset));
-            out_export_bytes.insert(out_export_bytes.end(), encoded.begin(), encoded.end());
-            out_export_bytes.insert(out_export_bytes.end(),
+            candidate.insert(candidate.end(), encoded.begin(), encoded.end());
+            candidate.insert(candidate.end(),
                                     export_bytes.begin() + static_cast<std::ptrdiff_t>(pr.total_end_offset),
                                     export_bytes.end());
+            out_export_bytes.swap(candidate);
             return true;
         }
     }
@@ -1453,14 +1093,20 @@ bool add_or_replace_tagged_property(const PackageData& pkg,
         err_out = "property terminator offset out of bounds";
         return false;
     }
-    out_export_bytes.clear();
-    out_export_bytes.reserve(export_bytes.size() + encoded.size());
-    out_export_bytes.insert(out_export_bytes.end(), export_bytes.begin(),
+    candidate.reserve(export_bytes.size() + encoded.size());
+    candidate.insert(candidate.end(), export_bytes.begin(),
                             export_bytes.begin() + static_cast<std::ptrdiff_t>(blk.terminator_offset));
-    out_export_bytes.insert(out_export_bytes.end(), encoded.begin(), encoded.end());
-    out_export_bytes.insert(out_export_bytes.end(),
+    candidate.insert(candidate.end(), encoded.begin(), encoded.end());
+    candidate.insert(candidate.end(),
                             export_bytes.begin() + static_cast<std::ptrdiff_t>(blk.terminator_offset),
                             export_bytes.end());
+    TaggedPropertyBlock check;
+    if (!decode_tagged_properties(pkg, candidate, check, err_out) || check.props.size() != blk.props.size() + 1 ||
+        check.props.back().name != spec.name || check.props.back().array_index != spec.array_index ||
+        check.props.back().opaque_value || check.props.back().has_opaque_children) {
+        err_out = "new tag failed validation: " + spec.name; return false;
+    }
+    out_export_bytes.swap(candidate);
     return true;
 }
 
@@ -1491,19 +1137,19 @@ bool remove_tagged_property(const PackageData& pkg,
     if (!decode_ue5_tagged_properties_inner(pkg, export_bytes, true, 0, blk, err_out)) {
         return false;
     }
+    if (std::ranges::count_if(blk.props, [&](const auto& p) { return p.name == prop_name && p.array_index == array_index; }) != 1) {
+        err_out = "missing or ambiguous tag: " + std::string(prop_name); return false;
+    }
     for (const auto& pr : blk.props) {
         if (pr.name == prop_name && pr.array_index == array_index) {
+            if (!pr.can_remove()) { err_out = "cannot remove protected property: " + pr.name; return false; }
             if (pr.tag_offset > pr.total_end_offset || pr.total_end_offset > export_bytes.size()) {
                 err_out = "property byte range out of bounds";
                 return false;
             }
-            out_export_bytes.clear();
-            out_export_bytes.reserve(export_bytes.size() - (pr.total_end_offset - pr.tag_offset));
-            out_export_bytes.insert(out_export_bytes.end(), export_bytes.begin(),
-                                    export_bytes.begin() + static_cast<std::ptrdiff_t>(pr.tag_offset));
-            out_export_bytes.insert(out_export_bytes.end(),
-                                    export_bytes.begin() + static_cast<std::ptrdiff_t>(pr.total_end_offset),
-                                    export_bytes.end());
+            std::vector<u8> candidate(export_bytes.begin(), export_bytes.begin() + pr.tag_offset);
+            candidate.insert(candidate.end(), export_bytes.begin() + pr.total_end_offset, export_bytes.end());
+            out_export_bytes.swap(candidate);
             return true;
         }
     }

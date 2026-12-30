@@ -1,0 +1,20 @@
+package /ue/codecs/mesh
+using /ue/bootstrap/codec
+
+StaticMeshDescriptionBulkDataTail : CodecSchema {
+    TargetClass = /Script/Engine.StaticMeshDescriptionBulkData
+    ExactClassOnly = true
+    MeshDescription : CodecField { Wire = .Custom, CustomOp = ue.mesh_description_bulk }
+}
+
+SkeletalMeshDescriptionBulkDataTail : CodecSchema {
+    TargetClass = /Script/Engine.SkeletalMeshDescriptionBulkData
+    ExactClassOnly = true
+    MeshDescription : CodecField { Wire = .Custom, CustomOp = ue.mesh_description_bulk }
+}
+
+StaticMeshTail : CodecSchema {
+    TargetClass = /Script/Engine.StaticMesh
+    ExactClassOnly = true
+    MeshData : CodecField { Wire = .Custom, CustomOp = ue.static_mesh }
+}

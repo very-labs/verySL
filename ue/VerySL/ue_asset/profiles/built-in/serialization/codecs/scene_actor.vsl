@@ -1,0 +1,44 @@
+package /ue/codecs/scene_actor
+using /ue/bootstrap/codec
+
+ActorTail : CodecSchema {
+    TargetClass = /Script/Engine.Actor
+    ExactClassOnly = true
+    bIsCooked : CodecField { Wire = .Custom, CustomOp = ue.actor_editor_flag, When { Custom = UE5SpecialProjectStream, MinCustom = 4 } }
+}
+
+TextRenderActorTail : CodecSchema {
+    TargetClass = /Script/Engine.TextRenderActor
+    ExactClassOnly = true
+    bIsCooked : CodecField { Wire = .Custom, CustomOp = ue.actor_editor_flag, When { Custom = UE5SpecialProjectStream, MinCustom = 4 } }
+}
+
+PlayerStartTail : CodecSchema {
+    TargetClass = /Script/Engine.PlayerStart
+    ExactClassOnly = true
+    bIsCooked : CodecField { Wire = .Custom, CustomOp = ue.actor_editor_flag, When { Custom = UE5SpecialProjectStream, MinCustom = 4 } }
+}
+
+SkyLightTail : CodecSchema {
+    TargetClass = /Script/Engine.SkyLight
+    ExactClassOnly = true
+    bIsCooked : CodecField { Wire = .Custom, CustomOp = ue.actor_editor_flag, When { Custom = UE5SpecialProjectStream, MinCustom = 4 } }
+}
+
+DirectionalLightTail : CodecSchema {
+    TargetClass = /Script/Engine.DirectionalLight
+    ExactClassOnly = true
+    bIsCooked : CodecField { Wire = .Custom, CustomOp = ue.actor_editor_flag, When { Custom = UE5SpecialProjectStream, MinCustom = 4 } }
+}
+
+TriggerBoxTail : CodecSchema {
+    TargetClass = /Script/Engine.TriggerBox
+    ExactClassOnly = true
+    bIsCooked : CodecField { Wire = .Custom, CustomOp = ue.actor_editor_flag, When { Custom = UE5SpecialProjectStream, MinCustom = 4 } }
+}
+
+SkyAtmosphereTail : CodecSchema {
+    TargetClass = /Script/Engine.SkyAtmosphere
+    ExactClassOnly = true
+    bIsCooked : CodecField { Wire = .Custom, CustomOp = ue.actor_editor_flag, When { Custom = UE5SpecialProjectStream, MinCustom = 4 } }
+}

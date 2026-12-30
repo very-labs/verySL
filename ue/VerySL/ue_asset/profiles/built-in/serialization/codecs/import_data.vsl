@@ -1,0 +1,8 @@
+package /ue/codecs/import_data
+using /ue/bootstrap/codec
+
+InterchangeImportTail : CodecSchema {
+    TargetClass = /Script/InterchangeEngine.InterchangeAssetImportData
+    ExactClassOnly = true
+    ImportCache : CodecField { Wire = .Custom, CustomOp = ue.interchange_import_cache }
+}

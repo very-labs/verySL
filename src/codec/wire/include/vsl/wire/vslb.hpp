@@ -5,6 +5,7 @@
 #include "vsl/model/arena.hpp"
 #include "vsl/model/diff.hpp"
 #include "vsl/model/hash.hpp"
+#include "vsl/model/validate.hpp"
 
 #include <cstdint>
 #include <span>
@@ -54,6 +55,7 @@ std::vector<u8> encode(const Model& m, bool include_hashes);
 struct DecodeOptions {
     bool decode_spans = true;
     bool decode_source = true;
+    u64 max_nodes = ValidateLimits{}.max_nodes;
 };
 
 /// Decode a VSLB binary buffer back into an L0 Model.

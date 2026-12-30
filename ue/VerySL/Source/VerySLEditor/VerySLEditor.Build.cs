@@ -6,6 +6,9 @@ public class VerySLEditor : ModuleRules
     {
         PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
         PublicDependencyModuleNames.AddRange(new[] { "Core", "CoreUObject" });
-        PrivateDependencyModuleNames.AddRange(new[] { "Engine", "UMG", "RHI", "Json", "BlueprintGraph", "AssetRegistry", "Projects", "UnrealEd" });
+        PrivateDependencyModuleNames.AddRange(new[] {
+            "Engine", "UMG", "UMGEditor", "RHI", "Json", "BlueprintGraph", "AssetRegistry", "Projects",
+            "UnrealEd", "MaterialEditor", "KismetCompiler", "Landscape"
+        });
     }
 }

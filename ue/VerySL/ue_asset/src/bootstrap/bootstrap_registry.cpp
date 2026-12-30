@@ -1,14 +1,25 @@
 #include "vsl/ext/ue_asset/bootstrap_registry.hpp"
+#include "reflection_flags.hpp"
 #include "vsl/ext/ue_asset/bootstrap_files.hpp"
 #include "vsl/text/parser.hpp"
 
 #include <algorithm>
+#include <array>
 #include <bit>
-#include <charconv>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
 #include <map>
-#include <tuple>
+#include <memory>
+#include <span>
 #include <stdexcept>
+#include <string>
+#include <string_view>
+#include <tuple>
+#include <unordered_map>
 #include <unordered_set>
+#include <utility>
+#include <vector>
 
 namespace vsl::ext::ue_asset {
 namespace {
@@ -42,6 +53,12 @@ struct Row {
         auto value = model.str(static_cast<u32>(scalar(key, ValueKind::String).payload));
         if (required && value.empty()) throw Error("empty " + std::string(key));
         return std::string(value);
+    }
+    std::string flags() const {
+        if (!get("Flags")) return {};
+        auto value = str("Flags", true);
+        if (!reflection_flags(value)) throw Error("invalid reflection Flags");
+        return value;
     }
     bool flag(View key) const {
         if (!get(key)) return false;
@@ -80,7 +97,7 @@ BootstrapProperty property(const Row& row, unsigned depth = 0) {
     p.name = row.str("Name", true);
     p.kind = row.str("Kind", true);
     p.target = row.str("Target");
-    p.flags = row.str("Flags");
+    p.flags = row.flags();
     p.direction = row.str("Direction");
     p.array_dim = row.number("ArrayDim", 1);
     if (!p.array_dim) throw Error("invalid ArrayDim on " + p.name);
@@ -113,8 +130,16 @@ BootstrapType type_record(const Row& row) {
     if (t.kind != "Class" && t.kind != "Struct" && t.kind != "Enum" && t.kind != "Delegate")
         throw Error("unsupported type kind " + t.kind);
     t.super = row.str("Super");
-    t.flags = row.str("Flags");
+    t.flags = row.flags();
     t.fields = properties(row, "Fields");
+    t.deprecated_fields = properties(row, "DeprecatedFields");
+    for (const auto& field : t.deprecated_fields) {
+        const auto bits = reflection_flags(field.flags).value_or(0);
+        if (!(bits & 0x20000000) ||
+            (bits & 0x0080000000000000ULL) || (t.kind != "Class" && t.kind != "Struct") ||
+            std::ranges::any_of(t.fields, [&](const auto& p) { return p.name == field.name; }))
+            throw Error("invalid deprecated property " + t.path + "." + field.name);
+    }
     t.parameters = properties(row, "Parameters");
     t.metadata = row.metadata();
     for (auto id : row.list("Interfaces")) {
@@ -122,7 +147,7 @@ BootstrapType type_record(const Row& row) {
         if (!v || row.model.values[v].kind != ValueKind::String) throw Error("invalid interface on " + t.path);
         t.interfaces.emplace_back(row.model.str(static_cast<u32>(row.model.values[v].payload)));
     }
-    std::unordered_set<std::string> names;
+    std::unordered_set<std::string> names, guids;
     for (auto id : row.list("Functions")) {
         Row f(row.model, id);
         auto& fn = t.functions.emplace_back();
@@ -130,7 +155,13 @@ BootstrapType type_record(const Row& row) {
         if (!names.insert(fn.name).second) throw Error("duplicate function " + fn.name);
         fn.path = f.str("Path");
         if (fn.path.empty()) fn.path = t.path + ":" + fn.name;
-        fn.flags = f.str("Flags");
+        fn.flags = f.flags();
+        fn.member_guid = f.str("MemberGuid");
+        if (!fn.member_guid.empty() && (t.kind != "Class" || !t.path.ends_with("_C") || t.path.starts_with("/Script/") ||
+            fn.path != t.path + ":" + fn.name || !fn.name.ends_with("__DelegateSignature") || fn.member_guid.size() != 32 ||
+            fn.member_guid.find_first_not_of("0123456789ABCDEF") != std::string::npos ||
+            fn.member_guid.find_first_not_of('0') == std::string::npos || !guids.insert(fn.member_guid).second))
+            throw Error("invalid Blueprint signature identity on " + fn.path);
         fn.parameters = properties(f, "Parameters");
         fn.metadata = f.metadata();
     }
@@ -478,10 +509,7 @@ struct BootstrapRegistry::Index {
             const auto& type = types.at(path);
             auto module = View(path).substr(0, path.find('.'));
             if (module.starts_with("/Script/")) module.remove_prefix(8);
-            View flags = type.flags;
-            if (flags.starts_with("0x")) flags.remove_prefix(2);
-            u64 bits = 0;
-            std::from_chars(flags.data(), flags.data() + flags.size(), bits, 16);
+            const auto bits = reflection_flags(type.flags).value_or(0);
             nodes.emplace(path, BootstrapK2Node{path, type.super, std::string(module), "Unprobed", {}, bool(bits & 1)});
         }
     }
@@ -592,6 +620,13 @@ bool BootstrapRegistry::load_files(const BootstrapLayers& files, std::string& er
 
 size_t BootstrapRegistry::type_count() const { return index_ ? index_->types.size() : 0; }
 
+std::vector<const BootstrapType*> BootstrapRegistry::types() const {
+    if (!index_) return {};
+    auto result = rows(index_->types);
+    std::ranges::sort(result, {}, &BootstrapType::path);
+    return result;
+}
+
 const BootstrapModule* BootstrapRegistry::build_module(View name) const {
     return index_ ? find_row(index_->modules, std::string(name)) : nullptr;
 }
@@ -624,6 +659,15 @@ bool BootstrapRegistry::is_a(View path, View base) const {
 
 const BootstrapProperty* BootstrapRegistry::find_property(View path, View name) const {
     return index_ ? index_->member("Property", path, name, &BootstrapType::fields) : nullptr;
+}
+
+const BootstrapProperty* BootstrapRegistry::find_serialized_property(View path, View name) const {
+    for (auto* type = find_type(path); type; type = type->super.empty() ? nullptr : find_type(type->super)) {
+        for (const auto& field : type->fields) if (field.name == name) return &field;
+        for (const auto& field : type->deprecated_fields) if (field.name == name) return &field;
+    }
+    const auto* field = find_property(path, name);
+    return field && field->name == name ? field : nullptr;
 }
 
 const BootstrapFunction* BootstrapRegistry::find_function(View path, View name) const {

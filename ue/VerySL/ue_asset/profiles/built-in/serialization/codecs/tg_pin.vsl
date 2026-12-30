@@ -1,0 +1,7 @@
+package /ue/codecs/tg_pin
+using /ue/bootstrap/codec
+
+TextureGraphPinTail : CodecSchema {
+    TargetClass = /Script/TextureGraph.TG_Pin
+    SelfVarValue : CodecField { Wire = .Custom, CustomOp = ue.texture_graph.self_var }
+}

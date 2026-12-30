@@ -3,6 +3,7 @@
 #include "vsl/ext/ue_asset/codec_runtime.hpp"
 #include "vsl/ext/ue_asset/dirty_manifest.hpp"
 #include "vsl/ext/ue_asset/package.hpp"
+#include "vsl/ext/ue_asset/package_edit.hpp"
 #include "vsl/ext/ue_asset/payload_index.hpp"
 #include "vsl/ext/ue_asset/tagged_props.hpp"
 #include "vsl/ext/ue_asset/ue_extension.hpp"
@@ -13,11 +14,21 @@
 #include "vsl/text/printer.hpp"
 #include "vsl/wire/vslb.hpp"
 
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <memory>
+#include <span>
 #include <sstream>
 #include <string>
+#include <string_view>
+#include <system_error>
+#include <utility>
 #include <vector>
 
 static int g_pass = 0;
@@ -129,7 +140,6 @@ static void test_schema_driven_codec_runtime() {
     check(reg.load_schema_text(st_schema, err), "load string_table.vsl CodecSchema");
     check(reg.load_schema_text(or_schema, err), "load object_redirector.vsl CodecSchema");
 
-    // Build a binary StringTable tail: Namespace="UI", Entries=[("OK","Confirm"),("Cancel","Back")], MetaCount=7 (gated by UE5Ver>=1008 && Flags&0x04)
     auto append_i32 = [](std::vector<u8>& b, i32 v) {
         size_t o = b.size(); b.resize(o + 4); std::memcpy(b.data() + o, &v, 4);
     };
@@ -147,11 +157,14 @@ static void test_schema_driven_codec_runtime() {
     append_u32(st_bytes, 2);
     append_fstr(st_bytes, "OK");
     append_fstr(st_bytes, "Confirm");
+    append_fstr(st_bytes, "Accept choice");
     append_fstr(st_bytes, "Cancel");
     append_fstr(st_bytes, "Back");
-    append_u32(st_bytes, 7);  // MetaCount present when UE5Ver >= 1008 && Flags & 0x04
+    append_fstr(st_bytes, "Go back");
+    append_u32(st_bytes, 0);
 
-    CodecVersionContext ver_v2{522, 1012, 0x04};
+    std::vector<CustomVersionEntry> custom{{"601D1886AC644F84AA16D3DE0DEAC7D6", 260, "FortniteMainBranch"}};
+    CodecVersionContext ver_v2{522, 1018, 0, -9, &custom};
     Model decoded;
     check(reg.decode_tail("/Script/Engine.StringTable", st_bytes, ver_v2, decoded, err),
           "CodecRegistry decodes StringTable binary tail via pure .vsl schema");
@@ -159,8 +172,8 @@ static void test_schema_driven_codec_runtime() {
     std::string printed = text::print_model(decoded);
     check(printed.find("TableNamespace = \"UI\"") != std::string::npos &&
           printed.find("Confirm") != std::string::npos &&
-          printed.find("MetaCount = 7") != std::string::npos,
-          "decoded StringTable .vsl contains Namespace, Entries, and version-gated MetaCount");
+          printed.find("DevNotes = \"Go back\"") != std::string::npos,
+          "decoded StringTable includes version-gated developer notes");
 
     std::vector<u8> reencoded;
     check(reg.encode_tail("/Script/Engine.StringTable", decoded, ver_v2, reencoded, err),
@@ -168,16 +181,24 @@ static void test_schema_driven_codec_runtime() {
     check(reencoded == st_bytes,
           "StringTable binary -> decode -> Model -> encode is 100% BYTE-EXACT");
 
-    // Version-gating check: when Flags bit 0x04 is cleared, MetaCount is skipped cleanly!
-    std::vector<u8> st_bytes_legacy(st_bytes.begin(), st_bytes.end() - 4);
+    std::vector<u8> st_bytes_legacy;
+    append_fstr(st_bytes_legacy, "UI");
+    append_u32(st_bytes_legacy, 1);
+    append_fstr(st_bytes_legacy, "OK");
+    append_fstr(st_bytes_legacy, "Confirm");
+    append_u32(st_bytes_legacy, 0);
     CodecVersionContext ver_legacy{522, 1012, 0x00};
     Model decoded_legacy;
     check(reg.decode_tail("/Script/Engine.StringTable", st_bytes_legacy, ver_legacy, decoded_legacy, err),
-          "StringTable decodes without MetaCount when Flags & 0x04 is false");
+          "legacy StringTable decodes without developer notes");
     std::vector<u8> reencoded_legacy;
     check(reg.encode_tail("/Script/Engine.StringTable", decoded_legacy, ver_legacy, reencoded_legacy, err) &&
           reencoded_legacy == st_bytes_legacy,
           "StringTable legacy roundtrip is 100% BYTE-EXACT");
+    ver_v2.flags = 0x80000000u;
+    check(reg.decode_tail("/Script/Engine.StringTable", st_bytes_legacy, ver_v2, decoded, err) &&
+          !reg.decode_tail("/Script/Engine.StringTable", st_bytes, ver_v2, decoded, err),
+          "editor-filtered string tables omit developer notes");
 
     // ObjectRedirector pure .vsl schema test
     std::vector<u8> or_bytes;
@@ -213,8 +234,9 @@ static void test_extended_vsl_codecs_and_custom_hook() {
     )", business_diags), "business types may use bootstrap names");
     check(h.load_extension(ext, err), "UeAssetExtension loads isolated bootstrap and business codecs");
     check(h.profile().find_type("CodecSchema") && h.profile().find_type("UEPackage") &&
-          !h.profile().find_type("UEReflection") && ext->bootstrap_profile().find_type("UEReflection") &&
-          !h.profile().find_type("CodecField") && ext->bootstrap_profile().find_type("CodecField") &&
+           !h.profile().find_type("UEReflection") && ext->bootstrap_profile().find_type("UEReflection") &&
+           !h.profile().find_type("Prop") && ext->bootstrap_profile().find_type("Prop") &&
+           !h.profile().find_type("CodecField") && ext->bootstrap_profile().find_type("CodecField") &&
           ext->bootstrap_profile().find_type("CodecSchema") && ext->bootstrap_profile().find_type("UEPackage") &&
           !ext->bootstrap_profile().find_type("UEEventListenNode"), "host and bootstrap have separate type indexes");
     check(ext->codecs().find_for_class("/Script/CoreUObject.MetaData") != nullptr &&
@@ -225,65 +247,38 @@ static void test_extended_vsl_codecs_and_custom_hook() {
     auto put_u32 = [](std::vector<u8>& b, u32 v) {
         size_t o = b.size(); b.resize(o + 4); std::memcpy(b.data() + o, &v, 4);
     };
-    auto put_i32 = [](std::vector<u8>& b, i32 v) {
-        size_t o = b.size(); b.resize(o + 4); std::memcpy(b.data() + o, &v, 4);
-    };
     auto put_f32 = [](std::vector<u8>& b, float v) {
         size_t o = b.size(); b.resize(o + 4); std::memcpy(b.data() + o, &v, 4);
     };
 
-    // SubUVAnimation: 16B fguid + bool32(true) + array<float>[0.25, 0.75] + bytes{0xCA,0xFE}
     std::vector<u8> subuv;
-    for (u8 i = 0; i < 16; ++i) subuv.push_back(static_cast<u8>(0x10 + i));
     put_u32(subuv, 1u);
-    put_u32(subuv, 2u);
+    put_u32(subuv, 1u);
     put_f32(subuv, 0.25f);
     put_f32(subuv, 0.75f);
-    put_u32(subuv, 2u);
-    subuv.push_back(0xCA);
-    subuv.push_back(0xFE);
 
     CodecVersionContext vctx{522, 1012, 0x08};
     Model subuv_m;
     check(ext->codecs().decode_tail("/Script/Engine.SubUVAnimation", subuv, vctx, subuv_m, err),
-          "SubUVAnimation decodes fguid/bool32/array<float>/bytes via pure .vsl schema");
+          "SubUVAnimation decodes bCooked and a two-component vertex");
     std::vector<u8> subuv_out;
     check(ext->codecs().encode_tail("/Script/Engine.SubUVAnimation", subuv_m, vctx, subuv_out, err) &&
           subuv_out == subuv,
           "SubUVAnimation roundtrip is 100% BYTE-EXACT");
 
-    // BlendSpace1D with modular native custom hook for `ue.compressed_grid`
-    ext->codecs().register_custom_hook("ue.compressed_grid", CodecCustomHook{
-        [](std::span<const u8> bytes, size_t& pos, const CodecVersionContext&, std::string& out_str) -> bool {
-            if (pos + 4 > bytes.size()) return false;
-            out_str = bytes_to_hex(bytes.subspan(pos, 4));
-            pos += 4;
-            return true;
-        },
-        [](std::string_view val, const CodecVersionContext&, std::vector<u8>& out_bytes) -> bool {
-            std::vector<u8> raw;
-            if (!hex_to_bytes(val, raw) || raw.size() != 4) return false;
-            out_bytes.insert(out_bytes.end(), raw.begin(), raw.end());
-            return true;
-        }
-    });
-
     std::vector<u8> bs1d;
-    put_u32(bs1d, 42u);  // fname_idx.idx
-    put_u32(bs1d, 0u);   // fname_idx.num
-    put_u32(bs1d, 3u);   // SampleIndices count
-    put_i32(bs1d, 0);
-    put_i32(bs1d, 1);
-    put_i32(bs1d, 2);
-    bs1d.insert(bs1d.end(), {0xDE, 0xAD, 0x00, 0xFF});  // custom compressed grid (4 bytes)
+    for (u8 i = 0; i < 16; ++i) bs1d.push_back(i);
 
     Model bs_m;
     check(ext->codecs().decode_tail("/Script/Engine.BlendSpace1D", bs1d, vctx, bs_m, err),
-          "BlendSpace1D decodes fname_idx + array<int32> + custom native hook");
+          "BlendSpace1D decodes the inherited skeleton GUID");
     std::vector<u8> bs_out;
     check(ext->codecs().encode_tail("/Script/Engine.BlendSpace1D", bs_m, vctx, bs_out, err) &&
           bs_out == bs1d,
-          "BlendSpace1D roundtrip (with native custom hook) is 100% BYTE-EXACT");
+          "BlendSpace1D roundtrip preserves all four GUID words");
+    bs1d.push_back(0);
+    check(!ext->codecs().decode_tail("/Script/Engine.BlendSpace1D", bs1d, vctx, bs_m, err),
+          "BlendSpace1D rejects an unexplained extra byte");
 }
 
 static void test_m3_ue_graph_extension() {
@@ -393,7 +388,7 @@ static void test_ue58_tagged_properties_decoder() {
 
     TaggedPropertyBlock block;
     std::string err;
-    check(decode_ue5_tagged_properties(pkg, bytes, block, err),
+    check(decode_tagged_properties(pkg, bytes, block, err),
           "UE 5.8 Tagged Properties decode succeeds");
     check(block.props.size() == 3, "decoded 3 tagged properties");
     if (block.props.size() == 3) {
@@ -452,7 +447,7 @@ static void test_ue58_tagged_properties_decoder() {
     put_fname(b2, 0); // None
 
     TaggedPropertyBlock blk2;
-    check(decode_ue5_tagged_properties(pkg2, b2, blk2, err) && blk2.props.size() == 2,
+    check(decode_tagged_properties(pkg2, b2, blk2, err) && blk2.props.size() == 2,
           "decoded LWC Vector + MapProperty(NameProperty, IntProperty)");
     if (blk2.props.size() == 2) {
         check(blk2.props[0].vsl_value == "{ X = 1.5, Y = 2.5, Z = 3.5 }",
@@ -698,18 +693,20 @@ static void test_legacy_ue4_package_parsing_and_custom_versions() {
                   pkg.summary.find_custom_version("EditorObject") == 40,
               "UE4.27 Optimized CustomVersion auto-populates friendly name from registry");
 
-        Model m = export_package_to_model(pkg, "/game/ue427/bp_door");
+        Model m = export_package_tables(pkg, "/game/ue427/bp_door");
         std::string vsl = text::print_model(m);
         check(vsl.find("CustomVersions") != std::string::npos &&
                   vsl.find("EditorObject") != std::string::npos,
               "exported .vsl model includes CustomVersions table");
 
         PackageData rebuilt;
-        check(rebuild_package_from_model(m, rebuilt, err, &pkg),
-              "rebuild_package_from_model restores UE4.27 package");
-        check(rebuilt.summary.legacy_file_version == -7 &&
-                  rebuilt.summary.find_custom_version("EditorObject") == 40,
-              "CustomVersions & LegacyVer survive Model -> rebuild roundtrip");
+        check(!rebuild_package_from_model(m, rebuilt, err, &pkg) && write_package(pkg).empty(),
+              "real packages cannot be passed to the compact fixture writer");
+        Model bound;
+        std::vector<u8> unchanged;
+        check(export_ue_edit_model(raw, "/game/ue427/bp_door", PackageEditView::Raw, bound, err) &&
+              rewrite_ue_edit_model(raw, "/game/ue427/bp_door", bound, unchanged, err) && unchanged == raw,
+              "UE4.27 raw view preserves custom versions and legacy version");
     }
 }
 
@@ -965,8 +962,7 @@ static void test_additional_vsl_codecs_and_in_place_patching() {
     const std::string codec_dir = std::string(VSL_UE_EXT_DIR) + "/profiles/built-in/serialization/codecs/";
     check(reg.load_schema_text(read_text(codec_dir + "data_table.vsl"), err),
           "data_table.vsl CodecSchema loads cleanly");
-    check(reg.load_schema_text(read_text(codec_dir + "curve_float.vsl"), err),
-          "curve_float.vsl CodecSchema loads cleanly");
+    check(!reg.find_for_class("/Script/Engine.CurveFloat"), "FloatCurve uses tagged properties, not a fabricated native tail");
     check(reg.load_schema_text(read_text(codec_dir + "user_defined_enum.vsl"), err),
           "user_defined_enum.vsl CodecSchema loads cleanly");
     check(reg.load_schema_text(read_text(codec_dir + "material_instance_constant.vsl"), err),
@@ -979,17 +975,14 @@ static void test_additional_vsl_codecs_and_in_place_patching() {
     CodecVersionContext mic_ctx{522, 1012, 0, -8, &cvs};
     std::vector<u8> mic_raw;
     auto push_u32 = [&](u32 v) { size_t o = mic_raw.size(); mic_raw.resize(o + 4); std::memcpy(mic_raw.data() + o, &v, 4); };
-    push_u32(1);           // bHasStaticPermutationResource = true
-    push_u32(2);           // SavedCachedData len = 2
-    mic_raw.push_back(0xAB); mic_raw.push_back(0xCD);
-    mic_raw.push_back(1);  // ThinSurfaceOverride = 1 (UE5MainStream >= 99)
+    push_u32(0);
 
     Model mic_m;
     std::vector<u8> mic_re;
     check(reg.decode_tail("/Script/Engine.MaterialInstanceConstant", mic_raw, mic_ctx, mic_m, err) &&
               reg.encode_tail("/Script/Engine.MaterialInstanceConstant", mic_m, mic_ctx, mic_re, err) &&
               mic_re == mic_raw,
-          "MaterialInstanceConstant pure .vsl codec roundtrips byte-exact with CustomVer gating");
+          "MaterialInstanceConstant roundtrips byte-exact with CustomVer gating");
 
     // Safe In-Place Fixed-Width Patching (UE4 legacy: BoolProperty, IntProperty, pre-LWC Vector;
     // reject variable-length SoftObjectPath / StrProperty loudly!)
@@ -1035,6 +1028,43 @@ static void test_additional_vsl_codecs_and_in_place_patching() {
               after.props[0].vsl_value == "true" && after.props[1].vsl_value == "4242" &&
               after.props[2].vsl_value == "\"abc\"",
           "re-decoded export reflects exact in-place patches without corrupting StrProperty");
+
+    const auto unchanged = exp;
+    const std::array<u8, 1> nonbool{2};
+    check(!patch_tagged_property_in_place(pkg, exp, "bFlag", nonbool, err) &&
+          !rewrite_tagged_property(pkg, exp, "bFlag", nonbool, exp, err) && exp == unchanged,
+          "non-boolean bytes cannot change legacy bool tags");
+    check(!patch_tagged_property_in_place(pkg, exp, "Count.", cnt_bytes, err) &&
+          !rewrite_tagged_property(pkg, exp, "Count.", cnt_bytes, exp, err) &&
+          !rewrite_tagged_property(pkg, exp, "Label", dummy, exp, err) && exp == unchanged,
+          "invalid paths and malformed strings preserve aliased output");
+    auto duplicate = exp;
+    duplicate.insert(duplicate.begin() + 55, exp.begin() + 26, exp.begin() + 55);
+    auto ambiguous = duplicate;
+    check(!patch_tagged_property_in_place(pkg, ambiguous, "Count", cnt_bytes, err) &&
+          !rewrite_tagged_property(pkg, ambiguous, "Count", cnt_bytes, ambiguous, err) &&
+          !remove_tagged_property(pkg, ambiguous, "Count", ambiguous, err) && ambiguous == duplicate,
+          "ambiguous names and equal array indices cannot be edited or removed");
+    PropertyWriteSpec spec;
+    spec.name = "Count";
+    spec.type_nodes = {{"StrProperty", 0}};
+    spec.payload = encode_fstring_bytes("abc");
+    check(!add_or_replace_tagged_property(pkg, exp, spec, exp, err) && exp == unchanged,
+          "tag replacement cannot change the type");
+    spec.type_nodes = {{"BoolProperty", 0}};
+    check(!encode_tagged_property(pkg, spec, ambiguous, err), "bool tags cannot carry raw payload bytes");
+    auto protected_pkg = pkg;
+    protected_pkg.names[3] = spec.name = "SourceModels";
+    spec.type_nodes = {{"IntProperty", 0}};
+    spec.payload.assign(cnt_bytes.begin(), cnt_bytes.end());
+    check(!patch_tagged_property_in_place(protected_pkg, exp, spec.name, cnt_bytes, err) &&
+          !rewrite_tagged_property(protected_pkg, exp, spec.name, cnt_bytes, exp, err) &&
+          !remove_tagged_property(protected_pkg, exp, spec.name, exp, err) &&
+          !add_or_replace_tagged_property(protected_pkg, exp, spec, exp, err) && exp == unchanged,
+          "layout selectors are protected at every tagged edit entry point");
+    check(rewrite_tagged_property(pkg, exp, "Label", encode_fstring_bytes("expanded"), exp, err) &&
+          exp.size() > unchanged.size() && rewrite_tagged_property(pkg, exp, "Label", encode_fstring_bytes("abc"), exp, err) &&
+          exp == unchanged, "aliased variable-width field rewrites are reversible");
 
     // Legacy ArrayProperty(StructProperty) with leading inner FPropertyTag (2x pre-LWC Vector)
     PackageData arr_pkg;
@@ -1095,7 +1125,7 @@ static void test_additional_vsl_codecs_and_in_place_patching() {
     upi32(0); upi32(0);  // GatherableTextData (UE4 >= 459 when overridden to 522)
     upi32(0); upi32(0); upi32(0); upi32(0);  // Export, Import
     PackageData unv_pkg;
-    PackageReadOptions unv_opts{522, 1012};
+    PackageReadOptions unv_opts{522, 1012, {}};
     check(read_ue_uasset(unv, unv_pkg, err, unv_opts) &&
               unv_pkg.summary.ue4_version == 522 && unv_pkg.summary.ue5_version == 1012,
           "unversioned cooked package applies PackageReadOptions OverrideVersion");
@@ -1147,13 +1177,21 @@ static void test_codec_layers() {
     pkg.imports.push_back({"/Script/CoreUObject", "Class", -1, "MetaData", "", false});
     ExportEntry exp{};
     exp.class_index = -2;
-    check(ext->codecs().read_export_tail(pkg, exp, {}).status == TailReadResult::Status::Unregistered,
+    check(ext->codecs().read_export_tail(pkg, exp, {}).status == TailReadResult::Status::Empty,
+          "empty tail reported separately");
+    check(ext->codecs().read_export_tail(pkg, exp, std::vector<u8>{1}).status == TailReadResult::Status::Unregistered,
           "same short name in another UE module cannot capture a built-in reader");
 }
 
 static void test_read_extensions() {
     CodecRegistry reg;
     std::string err;
+    CodecRegistry direct;
+    direct.set_super_resolver([](std::string_view) { return "/Script/Test.Base"; });
+    check(direct.load_schema_text(R"(package /test/codecs
+        Base : CodecSchema { TargetClass = "/Script/Test.Base", ExactClassOnly = true, X : CodecField { Wire = .IntProperty } }
+    )", err) && direct.find_for_class("/Script/Test.Base") && !direct.find_for_class("/Script/Test.Derived"),
+          "exact class layouts never consume subclass data");
     check(!reg.load_schema_text(R"(package /ue/bootstrap/codec
         A : CodecSchema { TargetClass = "Reserved", X : CodecField { Wire = .IntProperty } }
     )", err) && err.find("reserved bootstrap") != std::string::npos && !reg.find_for_class("Reserved"),
@@ -1251,16 +1289,43 @@ static void test_read_extensions() {
                     1,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0, // GUID
                     1,0,0,0, 1,0,0,0, 1,0,0,0, 1,0,0,0, 0,0,0,0, 3,0,0,0,'o','k',0};
     SerializationContext context;
-    auto text = text::print_model(export_package_to_model(pkg, "/test/pkg", true, &reg, &context));
+    auto text = text::print_model(export_package_tables(pkg, "/test/pkg", true, &reg, &context));
     check(text.find("SavedByEngineVersion") != std::string::npos && text.find("NativeFields") != std::string::npos &&
           text.find("\"Label\"") != std::string::npos && text.find("\"ok\"") != std::string::npos,
           "qualified class wins, nested values and version reach exported model");
     check(context.exports.size() == 2 && context.exports[0].tail.schema == "Specific" &&
           context.exports[0].raw_tail == exp.raw_tail, "context owns original bytes and schema");
+    const auto asset = vsl::text::print_model(export_package_to_model(pkg, "/test/pkg", true, &reg, &context));
+    check(asset.find("Example : /Script/TestModule.Item") != std::string::npos && asset.find("key = Example") != std::string::npos &&
+          asset.find("key = \"Label\"") != std::string::npos &&
+          asset.find("\"ok\"") != std::string::npos && asset.find("idx =") == std::string::npos &&
+          asset.find("NativeFields") == std::string::npos && context.exports[0].raw_tail == exp.raw_tail,
+          "native names and values appear in the object, not a serialization wrapper");
+    auto material = pkg;
+    material.imports[0].object_name = "/Script/Engine";
+    material.imports[1].object_name = "Material";
+    CodecRegistry custom;
+    check(custom.load_schema_text(R"(package /test/material
+        Surface : CodecSchema {
+            TargetClass = /Script/Engine.Material
+            Layers : CodecField {
+                Wire = .ArrayProperty
+                Element { Wire = .Record, Members {
+                    Owner { Wire = .PackageIndex }
+                    Count { Wire = .IntProperty }
+                    Label { Wire = .NameProperty }
+                    Note { Wire = .StrProperty }
+                } }
+            }
+        }
+    )", err), "custom material layout");
+    const auto layers = vsl::text::print_model(export_package_to_model(material, "/test/pkg", true, &custom));
+    check(layers.find("Owner = Example") != std::string::npos && layers.find("Label = \"Label\"") != std::string::npos &&
+          layers.find("Note = \"ok\"") != std::string::npos, "preserve custom native fields on a known asset class");
     for (auto key : {"Specific", "DecodedTail", "RawHex", "TailHex", "#[RawTail", "TargetClass", "TailError"})
         check(text.find(key) == std::string::npos, std::string("asset omits ") + key);
     exp.raw_tail.push_back(42);
-    auto raw = vsl::text::print_model(export_package_to_model(pkg, "/test/pkg", true, &reg, &context));
+    auto raw = vsl::text::print_model(export_package_tables(pkg, "/test/pkg", true, &reg, &context));
     check(raw.find("unconsumed") == std::string::npos && raw.find("TailHex") == std::string::npos &&
           raw.find("NativeFields") == std::string::npos && context.exports[0].raw_tail == exp.raw_tail &&
           context.exports[0].tail.error.find("unconsumed") != std::string::npos,
@@ -1274,11 +1339,14 @@ static void test_read_extensions() {
     )", err), "register opaque payload");
     exp.raw_tail.resize(28); // Property terminator and GUID prefix.
     exp.raw_tail.insert(exp.raw_tail.end(), {2, 0, 0, 0, 0xab, 0xcd});
-    auto hidden = vsl::text::print_model(export_package_to_model(pkg, "/test/pkg", true, &opaque, &context));
+    auto hidden = vsl::text::print_model(export_package_tables(pkg, "/test/pkg", true, &opaque, &context));
+    const auto body = vsl::text::print_model(export_package_to_model(pkg, "/test/pkg", true, &opaque, &context));
+    check(body.find("Example : /Script/TestModule.Item") != std::string::npos && body.find("Payload") == std::string::npos &&
+          context.exports[0].raw_tail == exp.raw_tail, "asset context retains opaque values outside the body");
     check(hidden.find("Payload") == std::string::npos && context.exports[0].tail.fields_vsl.find("Payload") != std::string::npos,
           "opaque fields stay in context");
     pkg.exports[1].raw_tail = {0xff};
-    auto fallback = vsl::text::print_model(export_package_to_model(pkg, "/test/pkg", true, nullptr, &context));
+    auto fallback = vsl::text::print_model(export_package_tables(pkg, "/test/pkg", true, nullptr, &context));
     check(fallback.find("TailHex") == std::string::npos && context.exports[0].tail.schema.empty() &&
           context.exports[0].raw_tail == exp.raw_tail && !context.exports[1].property_error.empty() &&
           context.exports[1].raw_tail == pkg.exports[1].raw_tail, "unknown reader and bad properties retain bytes outside asset");
@@ -1293,7 +1361,159 @@ static void test_read_extensions() {
     check(reg.read_export_tail(pkg, exp, zero).status == Status::Unregistered, "unknown class keeps raw tail");
 }
 
-static void test_real_uasset_incremental_rewrite_and_saved_hash() {
+static std::vector<u8> plain_payload_fixture() {
+    std::vector<u8> bytes(64);
+    const std::array<u8, 8> header{0xb7, 0x75, 0x63, 0x62, 0x9a, 0x8b, 0x80, 0x97};
+    const std::array<u8, 32> digest{222, 248, 208, 133, 171, 152, 17, 23, 118, 125, 120, 59, 108, 228, 167, 70,
+                                    15, 229, 139, 242, 68, 182, 128, 158, 44, 175, 1, 37, 53, 116, 48, 246};
+    std::copy(header.begin(), header.end(), bytes.begin());
+    bytes[15] = 1;
+    bytes[23] = 11;
+    bytes[31] = 75;
+    std::copy(digest.begin(), digest.end(), bytes.begin() + 32);
+    bytes.insert(bytes.end(), {'v','s','l','-','p','a','y','l','o','a','d'});
+    return bytes;
+}
+
+static void test_additional_property_packages(const std::vector<u8>& original) {
+    using Buffer = std::vector<u8>;
+    struct Case {
+        std::string type;
+        Buffer initial;
+        std::string replacement;
+        bool refuse_restore = false;
+        std::vector<std::string> inner{};
+    };
+    const Case cases[] = {
+        {"Int16Property", Buffer(2), "-32768"},
+        {"UInt16Property", Buffer(2), "65535"},
+        {"Int64Property", Buffer(8), "-9223372036854775807"},
+        {"AnsiStrProperty", Buffer(4), "\"Plain\""},
+        {"Utf8StrProperty", Buffer(4), "\"中\""},
+        {"FieldPathProperty", {1,0,0,0,1,0,0,0,0,0,0,0}, "{ Path = [] }", true},
+        {"DelegateProperty", {2,0,0,0,1,0,0,0,0,0,0,0}, "{ Object = null, Function = \"None\" }", true},
+        {"SoftClassProperty", Buffer(20), "{ Package = \"None\", Asset = \"ObjA\", SubPath = \"\" }"},
+        {"ClassProperty", {2,0,0,0}, "null", true},
+        {"WeakObjectProperty", {2,0,0,0}, "null", true},
+        {"InterfaceProperty", {2,0,0,0}, "null", true},
+        {"FloatProperty", {0,0,0,128}, "1.5"},
+        {"DoubleProperty", {0,0,0,0,0,0,0,128}, "1.5"},
+        {"ArrayProperty", Buffer(4), "[-32, 127]", false, {"Int16Property"}},
+        {"SetProperty", Buffer(8), "[17, 65535]", false, {"UInt16Property"}},
+        {"MapProperty", Buffer(8), "[{ key = 2, val = 1.5 }]", false, {"Int64Property", "FloatProperty"}},
+        {"OptionalProperty", Buffer(4), "{ Value = 1.5 }", false, {"DoubleProperty"}},
+    };
+    std::vector<std::string> names{"Probe"};
+    for (const auto& c : cases) names.push_back(c.type);
+    std::string error;
+    Buffer base;
+    std::vector<i32> indices;
+    PackageData pkg;
+    if (!append_ue_uasset_names(original, names, base, indices, error) || !read_ue_uasset(base, pkg, error) || pkg.exports.size() != 2)
+        return check(false, "additional field fixture: " + error);
+
+    const auto exercise = [&](const Case& c) {
+        PropertyWriteSpec spec;
+        spec.name = "Probe";
+        spec.type_nodes = {{c.type, static_cast<i32>(c.inner.size())}};
+        for (const auto& name : c.inner) spec.type_nodes.push_back({name, 0});
+        spec.payload = c.initial;
+        ExportRewrite added;
+        Buffer bytes;
+        PackageData before;
+        TaggedPropertyBlock block;
+        if (!add_or_replace_tagged_property(pkg, pkg.exports[0].raw_tail, spec, added.bytes, error) ||
+            !rewrite_ue_uasset_exports(base, std::span(&added, 1), bytes, error) || !read_ue_uasset(bytes, before, error) ||
+            before.exports.size() != 2 || !decode_tagged_properties(before, before.exports[0].raw_tail, block, error) ||
+            block.props.size() != 4 || block.props.back().raw_value != c.initial || block.props.back().opaque_value) return false;
+        const auto& p = block.props.back();
+        const auto parse = [](const std::string& s) { return text::parse_text("Probe = " + s); };
+        const auto start = parse(p.vsl_value), next = parse(c.replacement);
+        if (next.diags.has_errors() || start.diags.has_errors() || next.model.structural_equals(start.model)) return false;
+        if (c.type == "FloatProperty" || c.type == "DoubleProperty") {
+            constexpr auto path = "/game/asset";
+            for (auto view : {PackageEditView::Fields, PackageEditView::Asset}) {
+                Model fields;
+                Buffer result{42};
+                if (!export_ue_edit_model(bytes, path, view, fields, error) ||
+                    !rewrite_ue_edit_model(bytes, path, wire::decode(wire::encode(fields)), result, error) || result != bytes) return false;
+                auto source = text::print_model(fields);
+                const auto pos = source.find("\"-0.0\"");
+                if (pos == source.npos) return false;
+                source.replace(pos, 6, "0.0");
+                const auto legacy = text::parse_text(source);
+                result = {42};
+                if (legacy.diags.has_errors() || rewrite_ue_edit_model(bytes, path, legacy.model, result, error) ||
+                    error.empty() || result != Buffer{42}) return false;
+            }
+        }
+        auto prepare = [&](const PackageData& data, const Model& m, ExportRewrite& edit) {
+            FieldEdit field{p.name, 0, c.type, m, m.value_of_entry(m.root_entries.at(0))};
+            if (!c.inner.empty()) {
+                ExportRewrite sentinel{77, {42}};
+                if (prepare_field_edit(data, 0, field, sentinel, error) || error.empty() ||
+                    sentinel.export_index != 77 || sentinel.bytes != Buffer{42}) return false;
+                field.allow_container_changes = true;
+            }
+            return prepare_field_edit(data, 0, field, edit, error);
+        };
+        ExportRewrite edit{77, {42}};
+        if (c.type == "DelegateProperty" || c.type == "FieldPathProperty") {
+            auto invalid = parse(c.type == "DelegateProperty" ? "{ Object = \"Export:2:ObjA\", Function = \"Health\" }" : "{ Path = [\"Stats\"] }");
+            if (invalid.diags.has_errors() || prepare(before, invalid.model, edit) || error.empty() || edit.bytes != Buffer{42}) return false;
+        }
+        const bool ok = prepare(before, wire::decode(wire::encode(next.model)), edit);
+        Buffer output, restored;
+        PackageData after;
+        TaggedPropertyBlock updated;
+        PackageEditReceipt record;
+        PackageReadOptions capture;
+        capture.receipt = &record;
+        if (!ok || !rewrite_ue_uasset_exports(bytes, std::span(&edit, 1), output, error, capture) || output == bytes ||
+            !read_ue_uasset(output, after, error) || after.exports.size() != 2 || after.exports[1].raw_tail != pkg.exports[1].raw_tail ||
+            !decode_tagged_properties(after, after.exports[0].raw_tail, updated, error) || updated.props.size() != block.props.size() ||
+            updated.remaining_tail != block.remaining_tail || updated.props.back().type_display != p.type_display ||
+            updated.props.back().raw_value == c.initial || !parse(updated.props.back().vsl_value).model.structural_equals(next.model) ||
+            !std::ranges::equal(std::span(before.exports[0].raw_tail).first(p.tag_offset),
+                                std::span(after.exports[0].raw_tail).first(updated.props.back().tag_offset))) return false;
+        ExportRewrite reverse{77, {42}};
+        error.clear();
+        const bool allowed = prepare(after, wire::decode(wire::encode(start.model)), reverse);
+        if (c.refuse_restore) {
+            const auto reason = c.type == "DelegateProperty" ? "delegate rebinding requires a verified function signature" :
+                c.type == "FieldPathProperty" ? "field path requires a verified declaration" : "unsupported reference type for assignment";
+            if (allowed || !error.starts_with(reason) ||
+                reverse.export_index != 77 || reverse.bytes != Buffer{42}) return false;
+            FieldEdit field{p.name, 0, c.type, start.model, start.model.value_of_entry(start.model.root_entries.front())};
+            field.undo = &record;
+            PackageReadOptions undo;
+            undo.undo = &record;
+            if (prepare_field_edit(after, 0, field, reverse, error) || !read_ue_uasset(output, after, error, undo)) return false;
+            auto other = after;
+            other.undo_source.clear();
+            if (prepare_field_edit(other, 0, field, reverse, error) || reverse.bytes != Buffer{42}) return false;
+            field.ordinal = 0;
+            if (prepare_field_edit(after, 0, field, reverse, error) || reverse.bytes != Buffer{42}) return false;
+            field.ordinal = block.props.size() - 1;
+            if (!prepare_field_edit(after, 0, field, reverse, error) || reverse.bytes != before.exports[0].raw_tail) return false;
+            restored = {42};
+            if (rewrite_ue_uasset_exports(output, std::span(&reverse, 1), restored, error) || restored != Buffer{42} ||
+                rewrite_ue_uasset_exports(bytes, std::span(&reverse, 1), restored, error, undo) || restored != Buffer{42}) return false;
+            auto wrong = reverse;
+            wrong.bytes = edit.bytes;
+            if (rewrite_ue_uasset_exports(output, std::span(&wrong, 1), restored, error, undo) || restored != Buffer{42}) return false;
+            return rewrite_ue_uasset_exports(output, std::span(&reverse, 1), restored, error, undo) && restored == bytes;
+        }
+        return allowed && rewrite_ue_uasset_exports(output, std::span(&reverse, 1), restored, error) && restored == bytes;
+    };
+    for (const auto& c : cases) {
+        error.clear();
+        const bool ok = exercise(c);
+        check(ok, "additional package field " + c.type + ": " + error);
+    }
+}
+
+static std::vector<u8> test_real_uasset_incremental_rewrite_and_saved_hash() {
     auto pu32 = [](std::vector<u8>& b, u32 v) {
         size_t o = b.size(); b.resize(o + 4); std::memcpy(b.data() + o, &v, 4);
     };
@@ -1317,7 +1537,7 @@ static void test_real_uasset_incremental_rewrite_and_saved_hash() {
         "Stats", "StructProperty", "FStats", "ObjA", "ObjB"
     };
 
-    // Export 0: UE5.4+ tagged props: Title="Hi", Stats={Health=42}, None
+    // Export 0: UE5.4+ tagged props: Title="Hi", Stats={Health=42}, Health=123, None
     std::vector<u8> struct_body;
     pfname(struct_body, 3);
     ptype(struct_body, 4, 0);
@@ -1340,12 +1560,22 @@ static void test_real_uasset_incremental_rewrite_and_saved_hash() {
     pi32(exp0, static_cast<i32>(struct_body.size()));
     exp0.push_back(0);
     exp0.insert(exp0.end(), struct_body.begin(), struct_body.end());
+    pfname(exp0, 3);
+    ptype(exp0, 4, 0);
+    pi32(exp0, 4);
+    exp0.push_back(0);
+    const size_t health_pos = exp0.size();
+    pi32(exp0, 123);
     pfname(exp0, 0);
     const std::vector<u8> exp0_tail = {0xDE, 0xAD, 0xBE, 0xEF};
     exp0.insert(exp0.end(), exp0_tail.begin(), exp0_tail.end());
 
     const std::vector<u8> exp1 = {0x11, 0x22, 0x33, 0x44, 0x55};
-    const std::vector<u8> trailer = {0xAA, 0xBB, 0xCC, 0xDD, 0xC1, 0x83, 0x2A, 0x9E};
+    std::vector<u8> trailer;
+    pu64(trailer, 0xD1C43B2E80A5F697ull);
+    pu32(trailer, 2); pu32(trailer, 28); pu64(trailer, 0); pu32(trailer, 0);
+    pu64(trailer, 0x29BFCA045138DE76ull);
+    pu64(trailer, 48); pu32(trailer, kUePackageMagic);
 
     // Build real UE 5.8 FPackageFileSummary (Legacy=-8, UE4=522, UE5=1018)
     std::vector<u8> pkg_bytes;
@@ -1429,8 +1659,8 @@ static void test_real_uasset_incremental_rewrite_and_saved_hash() {
         pu64(pkg_bytes, 0); pu64(pkg_bytes, 0);      // ScriptSerialization offsets
     };
     size_t e0_ss = 0, e0_so = 0, e1_ss = 0, e1_so = 0;
-    push_export(8, e0_ss, e0_so);
-    push_export(9, e1_ss, e1_so);
+    push_export(9, e0_ss, e0_so);
+    push_export(8, e1_ss, e1_so);
 
     const i32 total_hdr = static_cast<i32>(pkg_bytes.size());
     std::memcpy(pkg_bytes.data() + total_hdr_pos, &total_hdr, 4);
@@ -1458,10 +1688,116 @@ static void test_real_uasset_incremental_rewrite_and_saved_hash() {
     check(orig_layout.has_payload_toc && orig_layout.payload_toc_offset == exports_end, "PayloadTocOffset parsed");
     check(orig_layout.has_data_resource && orig_layout.data_resource_offset == -1, "DataResourceOffset parsed");
     check(update_package_saved_hash(pkg_bytes, orig_layout), "initial SavedHash computed");
+    test_additional_property_packages(pkg_bytes);
+    const std::vector<u8> prefix(pkg_bytes.begin(), pkg_bytes.begin() + exports_end);
 
     PackageData parsed;
     check(read_ue_uasset(pkg_bytes, parsed, err), "read synthetic UE 5.8 package: " + err);
     const std::string initial_hash = parsed.summary.saved_hash_hex;
+
+    {
+        constexpr auto path = "/game/asset";
+        Model fields, raw, asset;
+        check(export_ue_edit_model(pkg_bytes, path, PackageEditView::Asset, asset, err), "project asset: " + err);
+        check(parsed.exports.size() == 2 && asset.root_entries.size() == 2 &&
+              parsed.exports[0].object_name == "ObjB" && parsed.exports[1].object_name == "ObjA" &&
+              asset.ref_simple_name(asset.entries[asset.root_entries.front()].head) == "ObjA", "display order leaked into package");
+        check(export_ue_edit_model(pkg_bytes, path, PackageEditView::Fields, fields, err), "project editable fields: " + err);
+        check(export_ue_edit_model(pkg_bytes, path, PackageEditView::Raw, raw, err), "project raw view: " + err);
+        auto changed = [&](const Model& m, const std::string& from, const std::string& to) {
+            auto source = text::print_model(m);
+            const auto index = source.find(from);
+            check(index != std::string::npos, "projected field present: " + from);
+            if (index != std::string::npos) source.replace(index, from.size(), to);
+            auto result = text::parse_text(source);
+            check(!result.diags.has_errors(), "edited text parses");
+            return std::move(result.model);
+        };
+        std::vector<u8> output;
+        for (const auto* view : {&fields, &raw, &asset}) {
+            auto binary = wire::decode(wire::encode(*view, true));
+            check(rewrite_ue_edit_model(pkg_bytes, path, binary, output, err) && output == pkg_bytes,
+                  "bound model no-op keeps full package identical: " + err);
+        }
+        const auto grows = changed(fields, "\"Hi\"", "\"Longer title\"");
+        const auto nested = changed(grows, "Health = 42", "Health = 45");
+        const auto delta = wire::decode_patch(wire::encode_patch(diff_models(fields, nested)));
+        auto patched = apply_patch(fields, delta);
+        check(patched.structural_equals(nested) && rewrite_ue_edit_model(pkg_bytes, path, patched, output, err),
+              "delta updates nested and variable-size fields: " + err);
+        Model result;
+        check(output.size() > pkg_bytes.size() && export_ue_edit_model(output, path, PackageEditView::Fields, result, err) &&
+              text::print_model(result).find("Health = 45") != std::string::npos &&
+              text::print_model(result).find("Longer title") != std::string::npos,
+              "both changes survive a fresh package projection");
+        const auto edited = changed(changed(asset, "\"Hi\"", "\"Longer title\""), "Health = 42", "Health = 45");
+        const auto applied = apply_patch(asset, wire::decode_patch(wire::encode_patch(diff_models(asset, edited))));
+        std::vector<u8> candidate;
+        check(rewrite_ue_edit_model(pkg_bytes, path, applied, candidate, err) && candidate == output,
+              "asset value edits match physical edits byte for byte: " + err);
+        auto legacy = changed(changed(changed(edited, "using /Script/CoreUObject", ""),
+            "ObjA : Class", "ObjA : /Script/CoreUObject.Class"), "ObjB : Class", "ObjB : /Script/CoreUObject.Class");
+        std::reverse(legacy.root_entries.begin(), legacy.root_entries.end());
+        check(!rewrite_ue_edit_model(pkg_bytes, path, legacy, candidate, err) && candidate == output,
+              "old asset ordering must not change the projection used for validation");
+        for (const auto& invalid : {changed(edited, "ObjA", "ObjC"), changed(edited, "ObjA : Class", "ObjA : ObjB"),
+                                   changed(edited, "using /Script/CoreUObject", "using /Script/Other"),
+                                   changed(edited, "using /Script/CoreUObject", ""),
+                                   changed(edited, "using /Script/CoreUObject", "using /Script/CoreUObject\nusing /Script/Other"),
+                                   changed(asset, "\"Hi\"", "[1, 2]")})
+            check(!rewrite_ue_edit_model(pkg_bytes, path, invalid, candidate, err) && candidate == output,
+                  "invalid asset changes leave output intact");
+        auto fixed = exp0;
+        fixed[health_pos] = 125;
+        check(rewrite_ue_edit_model(pkg_bytes, path, changed(raw, bytes_to_hex(exp0), bytes_to_hex(fixed)), output, err) &&
+              output.size() == pkg_bytes.size() && output[off0 + health_pos] == 125,
+              "same-size scalar raw edit succeeds: " + err);
+        const std::vector<u8> sentinel{7, 8, 9};
+        output = sentinel;
+        auto stale = pkg_bytes;
+        stale[exports_end] ^= 1;
+        check(!rewrite_ue_edit_model(stale, path, edited, output, err) && output == sentinel &&
+              err.find("SourceBlake3") != std::string::npos, "asset binding covers untouched regions");
+        check(!rewrite_ue_edit_model(stale, path, nested, output, err) && err.find("SourceBlake3") != std::string::npos,
+              "binding covers even bytes outside SavedHash");
+        check(!rewrite_ue_edit_model(pkg_bytes, path, export_package_to_model(parsed, path), output, err),
+              "an unbound display model cannot save");
+        check(!rewrite_ue_edit_model(pkg_bytes, path, changed(nested, "ObjA", "ObjC"), output, err),
+              "mixed permitted and unsupported edits fail as a unit");
+        check(!rewrite_ue_edit_model(pkg_bytes, path, changed(fields, "\"Hi\"", "true"), output, err),
+              "field type mismatch refused");
+        check(!rewrite_ue_edit_model(pkg_bytes, path, changed(raw, bytes_to_hex(exp1), "1122334456"), output, err),
+              "opaque export cannot be patched as a raw buffer");
+        fixed.back() ^= 1;
+        check(!rewrite_ue_edit_model(pkg_bytes, path, changed(raw, bytes_to_hex(exp0), bytes_to_hex(fixed)), output, err),
+              "raw native tail edits cannot ride a scalar patch");
+        auto duplicate = parsed;
+        duplicate.exports[1].object_name = duplicate.exports[0].object_name;
+        size_t target = 0;
+        check(!select_export(duplicate, "ObjB", target, err) && !select_export(duplicate, "", target, err) &&
+              !select_export(duplicate, "9999999999999999999999", target, err) &&
+              select_export(duplicate, "1", target, err) && target == 1, "ambiguous names require an exact numeric index");
+        const auto v = text::parse_text("Value = 52").model;
+        const auto vid = v.value_of_entry(v.root_entries.front());
+        ExportRewrite single;
+        check(prepare_field_edit(parsed, 0, {"Stats.Health", -1, "IntProperty", v, vid}, single, err) &&
+              !prepare_field_edit(parsed, 0, {"Stats.Health", -1, "FloatProperty", v, vid}, single, err) &&
+              !prepare_field_edit(parsed, 0, {"Stats.Health", 2, "IntProperty", v, vid}, single, err),
+              "typed nested edit rejects wrong tag and static array index");
+        const std::array dup{single, single};
+        check(!rewrite_ue_uasset_exports(pkg_bytes, dup, output, err), "duplicate rewrites refused");
+        auto overlap = pkg_bytes;
+        std::memcpy(overlap.data() + e1_so, &off0, 8);
+        check(!rewrite_ue_uasset_exports(overlap, std::span(&single, 1), output, err), "overlapping exports refused");
+        auto bad_script = pkg_bytes;
+        const u64 end = sz0 + 1;
+        std::memcpy(bad_script.data() + orig_layout.exports[0].script_end_pos, &end, 8);
+        check(!rewrite_ue_uasset_exports(bad_script, std::span(&single, 1), output, err), "invalid script end refused");
+        auto truncated = std::span<const u8>(pkg_bytes).first(off1 + 1);
+        PackageData partial;
+        check(!read_ue_uasset(truncated, partial, err), "truncated or split payload is not an empty export");
+        check(output == sentinel, "failed writes never publish a partial output");
+    }
 
     // 1) Nested Struct.Field in-place POD patch
     std::vector<u8> patched_in_place = pkg_bytes;
@@ -1510,7 +1846,7 @@ static void test_real_uasset_incremental_rewrite_and_saved_hash() {
     TaggedPropertyBlock blk;
     check(decode_tagged_properties(after_grow, after_grow.exports[0].raw_tail, blk, err),
           "decode rewritten tagged properties: " + err);
-    check(blk.props.size() == 2 && blk.props[0].vsl_value == "\"Hello World!\"",
+    check(blk.props.size() == 3 && blk.props[0].vsl_value == "\"Hello World!\"",
           "rewritten StrProperty decoded cleanly");
     check(blk.remaining_tail == exp0_tail, "remaining tail preserved byte-for-byte after property rewrite");
 
@@ -1584,15 +1920,16 @@ static void test_real_uasset_incremental_rewrite_and_saved_hash() {
           after_clear.summary.find_custom_version("VerySL") == kVerySLDirtyNone,
           "cleared VerySL CustomVersion reads back as Clean (0)");
 
-    // 6) FPackageTrailer v2 parsing and AccessMode==1 referenced offset relocation
-    std::vector<u8> with_trailer = cleared_cv;
+    // Referenced offsets belong to another file, even when their values fall inside this one.
+    std::vector<u8> with_trailer(cleared_cv.begin(), cleared_cv.end() - trailer.size());
     const size_t trailer_start = with_trailer.size();
     const u64 kHeaderTag = 0xD1C43B2E80A5F697ull;
     const u64 kFooterTag = 0x29BFCA045138DE76ull;
     const u32 tr_ver = 2u;
     const u32 tr_num = 2u;
     const u32 tr_hlen = 28u + tr_num * 49u;
-    const u64 tr_plen = 16u;
+    const auto fcb = plain_payload_fixture();
+    const u64 tr_plen = fcb.size();
     auto push_u64 = [](std::vector<u8>& b, u64 v) {
         size_t o = b.size(); b.resize(o + 8); std::memcpy(b.data() + o, &v, 8);
     };
@@ -1605,30 +1942,49 @@ static void test_real_uasset_incremental_rewrite_and_saved_hash() {
     push_u64(with_trailer, tr_plen);
     push_u32(with_trailer, tr_num);
     // Entry 0: local (access_mode = 0), offset = 0 (relative to PayloadSegmentOffset)
-    with_trailer.resize(with_trailer.size() + 20, 0xAA);
+    with_trailer.insert(with_trailer.end(), fcb.begin() + 32, fcb.begin() + 52);
     push_u64(with_trailer, 0u);
-    push_u64(with_trailer, 8u);
-    push_u64(with_trailer, 8u);
+    push_u64(with_trailer, fcb.size());
+    push_u64(with_trailer, fcb.size() - 64);
     with_trailer.resize(with_trailer.size() + 4, 0);
     with_trailer.push_back(0u);
-    // Entry 1: referenced (access_mode = 1), offset = trailer_start (file-absolute)
     with_trailer.resize(with_trailer.size() + 20, 0xBB);
     push_u64(with_trailer, static_cast<u64>(trailer_start));
     push_u64(with_trailer, 8u);
     push_u64(with_trailer, 8u);
     with_trailer.resize(with_trailer.size() + 4, 0);
     with_trailer.push_back(1u);
-    with_trailer.resize(with_trailer.size() + 16, 0x55);
+    with_trailer.insert(with_trailer.end(), fcb.begin(), fcb.end());
     const u64 tr_len = static_cast<u64>(with_trailer.size() + 20 - trailer_start);
     push_u64(with_trailer, kFooterTag);
     push_u64(with_trailer, tr_len);
-    push_u32(with_trailer, 0u);
+    push_u32(with_trailer, kUePackageMagic);
 
     PackageTrailerLayout tr_before;
     check(inspect_package_trailer(with_trailer, tr_before, err), "inspect_package_trailer: " + err);
     check(tr_before.version == 2 && tr_before.payloads.size() == 2 &&
           tr_before.payloads[0].access_mode == 0 && tr_before.payloads[1].access_mode == 1,
           "trailer v2 entries parsed accurately");
+
+    {
+        constexpr auto path = "/game/asset";
+        PackageData pkg;
+        check(read_ue_uasset(with_trailer, pkg, err), "read package with payloads: " + err);
+        auto roundtrip = [&](const Model& model) {
+            auto decoded = wire::decode(wire::encode(model));
+            check(decoded.data_refs.size() == 3 && model.structural_equals(decoded) &&
+                  text::print_model(decoded) == text::print_model(model), "local and external payload references survive VSLB");
+            return decoded;
+        };
+        roundtrip(export_package_tables(pkg, path));
+        for (auto view : {PackageEditView::Fields, PackageEditView::Raw}) {
+            Model model;
+            std::vector<u8> restored;
+            check(export_ue_edit_model(with_trailer, path, view, model, err) &&
+                  rewrite_ue_edit_model(with_trailer, path, roundtrip(model), restored, err) && restored == with_trailer,
+                  "binary edit view preserves the package and its payload directory: " + err);
+        }
+    }
 
     std::vector<u8> tr_after_names;
     std::vector<i32> tr_idx;
@@ -1639,8 +1995,41 @@ static void test_real_uasset_incremental_rewrite_and_saved_hash() {
     PackageTrailerLayout tr_after;
     check(inspect_package_trailer(tr_after_names, tr_after, err), "re-inspect trailer after NameMap append");
     check(tr_after.payloads[0].offset_in_file == 0, "local trailer entry stays relative (0)");
-    check(tr_after.payloads[1].offset_in_file == static_cast<i64>(trailer_start) + tr_delta,
-          "referenced trailer entry shifted by exact delta");
+    auto same_trailer = [&](const auto& bytes) {
+        return bytes.size() >= tr_len && std::equal(with_trailer.begin() + trailer_start, with_trailer.end(),
+                                                     bytes.end() - tr_len);
+    };
+    check(tr_after.trailer_offset == trailer_start + tr_delta && tr_delta > 0 &&
+          tr_after.payloads[1].offset_in_file == static_cast<i64>(trailer_start) && same_trailer(tr_after_names),
+          "name insertion moves the trailer without changing external offsets");
+    std::vector<u8> tr_grown;
+    ExportRewrite tr_edit;
+    tr_edit.export_index = 0;
+    tr_edit.bytes = exp0;
+    check(rewrite_ue_uasset_exports(with_trailer, std::span(&tr_edit, 1), tr_grown, err) &&
+          tr_grown.size() < with_trailer.size() && same_trailer(tr_grown),
+          "export resize preserves external offsets: " + err);
+    check(set_ue_uasset_custom_version(with_trailer, "123456789abcdef0123456789abcdef0", 1, tr_grown, err) &&
+          tr_grown.size() == with_trailer.size() + 20 && same_trailer(tr_grown),
+          "version insertion preserves external offsets: " + err);
+    auto bad = with_trailer;
+    bad.back() ^= 1;
+    tr_grown = {17};
+    check(!rewrite_ue_uasset_exports(bad, std::span(&tr_edit, 1), tr_grown, err) && tr_grown == std::vector<u8>{17},
+          "broken trailer footer prohibits rewriting");
+    bad = with_trailer;
+    bad[cv_layout.payload_toc_pos] ^= 1;
+    check(!append_ue_uasset_names(bad, extra, tr_grown, tr_idx, err) && tr_grown == std::vector<u8>{17},
+          "mismatched trailer directory prohibits relocation");
+    for (auto pos : {size_t(24), size_t(tr_before.payload_segment_offset + 4), size_t(tr_before.payload_segment_offset + 64)}) {
+        bad = with_trailer;
+        bad[pos] ^= 1;
+        check(!rewrite_ue_uasset_exports(bad, std::span(&tr_edit, 1), tr_grown, err) &&
+              !append_ue_uasset_names(bad, extra, tr_grown, tr_idx, err) &&
+              !set_ue_uasset_custom_version(bad, "VerySL", 1, tr_grown, err) && tr_grown == std::vector<u8>{17},
+              "invalid package or payload digest prevents all three write paths");
+    }
+    return prefix;
 }
 
 static void test_l2b_full_type_encode_bootstrap_and_dirty_manifest() {
@@ -1930,6 +2319,33 @@ static void test_atomic_write_file_and_history_pool() {
         {dup_target.string(), as_span("v8")},
     };
     check(!atomic_write_batch(dup_batch, err, hist_opts), "atomic batch rejects duplicate target");
+    auto invalid_opts = hist_opts;
+    invalid_opts.temp_suffix += '\0';
+    check(!atomic_write_file(target.string() + '\0' + "suffix", as_span("bad"), err) &&
+          !atomic_write_file(target.string(), as_span("bad"), err, invalid_opts) && read_all(target) == "v6",
+          "NUL cannot truncate an output or its staging path");
+
+    const fs::path bad_history = root / "not-a-directory";
+    std::ofstream(bad_history) << "sentinel";
+    AtomicWriteOptions failed_opts = hist_opts;
+    failed_opts.history_dir = bad_history.string();
+    const std::vector<AtomicBatchItem> failed = {{target.string(), as_span("v7"), false},
+                                                 {map_target.string(), as_span("map-v3")}};
+    check(!atomic_write_batch(failed, err, failed_opts, &batch_res) && batch_res.empty() &&
+          read_all(target) == "v6" && read_all(map_target) == "map-v2" && read_all(bad_history) == "sentinel",
+          "failed history copy rolls both originals back before publishing");
+    auto conflicts = [&](const fs::path& a, const fs::path& b) {
+        const AtomicBatchItem pair[] = {{a.string(), as_span("bad1")}, {b.string(), as_span("bad2")}};
+        return !atomic_write_batch(pair, err) && read_all(target) == "v6";
+    };
+    check(conflicts(target, history) && fs::is_directory(history), "cannot replace a directory with a file");
+    check(conflicts(target, root / "missing" / ".." / target.filename()), "canonical aliases conflict");
+    check(conflicts(root / "new", root / "new" / "file") && !fs::exists(root / "new"), "file and parent conflict");
+    fs::create_hard_link(target, root / "alias", ec);
+    if (!ec) check(conflicts(target, root / "alias"), "two paths to the same file conflict");
+    fs::create_symlink(target, root / "link", ec);
+    if (!ec) check(!atomic_write_file((root / "link").string(), as_span("bad"), err) && read_all(target) == "v6",
+                   "reject a symbolic link target");
 
     DirtyManifest dm;
     upsert_dirty_entry(dm, {"/Game/Test.uasset", DirtyAction::ResavePackage, "atomic check", "00"});
@@ -1942,7 +2358,7 @@ static void test_atomic_write_file_and_history_pool() {
     fs::remove_all(root, ec);
 }
 
-static void test_payload_index_and_data_ref_extensions() {
+static void test_payload_index_and_data_ref_extensions(const std::vector<u8>& prefix) {
     namespace fs = std::filesystem;
     std::string err;
 
@@ -1985,16 +2401,12 @@ static void test_payload_index_and_data_ref_extensions() {
 
     // 4) PayloadIndexCache O(1) lookup on a synthetic uncompressed FPackageTrailer asset
     const fs::path tmp = fs::temp_directory_path() / "vsl_payload_index_test.uasset";
-    std::vector<u8> raw_data = {'v', 's', 'l', '-', 'p', 'a', 'y', 'l', 'o', 'a', 'd'};
-    std::vector<u8> fcb(64, 0);
-    fcb[0] = 0xB7; fcb[1] = 0x75; fcb[2] = 0x63; fcb[3] = 0x62;
-    fcb[8] = 0; // Method = None
-    fcb[15] = 1; // BlockCount = 1 (BE)
+    const auto fcb = plain_payload_fixture();
+    const std::vector<u8> raw_data(fcb.begin() + 64, fcb.end());
+    const auto digest = std::span(fcb).subspan(32, 32);
     const u64 rsz = raw_data.size();
-    for (int i = 0; i < 8; ++i) fcb[16 + i] = static_cast<u8>((rsz >> (56 - i * 8)) & 0xFFu);
-    fcb.insert(fcb.end(), raw_data.begin(), raw_data.end());
 
-    std::vector<u8> file(128, 0);
+    std::vector<u8> file = prefix;
     const size_t tstart = file.size();
     auto push_u64 = [&](u64 v) { size_t o = file.size(); file.resize(o + 8); std::memcpy(file.data() + o, &v, 8); };
     auto push_u32 = [&](u32 v) { size_t o = file.size(); file.resize(o + 4); std::memcpy(file.data() + o, &v, 4); };
@@ -2003,7 +2415,7 @@ static void test_payload_index_and_data_ref_extensions() {
     push_u32(28u + 49u);
     push_u64(fcb.size());
     push_u32(1u);
-    file.resize(file.size() + 20, 0x11);
+    file.insert(file.end(), digest.begin(), digest.begin() + 20);
     push_u64(0u);
     push_u64(fcb.size());
     push_u64(rsz);
@@ -2013,7 +2425,7 @@ static void test_payload_index_and_data_ref_extensions() {
     const u64 tlen = static_cast<u64>(file.size() + 20 - tstart);
     push_u64(0x29BFCA045138DE76ull);
     push_u64(tlen);
-    push_u32(0u);
+    push_u32(kUePackageMagic);
     {
         std::ofstream ofs(tmp, std::ios::binary | std::ios::trunc);
         ofs.write(reinterpret_cast<const char*>(file.data()), static_cast<std::streamsize>(file.size()));
@@ -2060,6 +2472,10 @@ static void test_payload_index_and_data_ref_extensions() {
     check(replace_trailer_payload(file, "#0", replacement, replaced_file, new_id, err),
           "replace_trailer_payload(#0): " + err);
     check(new_id.size() == 40, "replace_trailer_payload returns new 40-hex BLAKE3-160 ID");
+    const size_t payload_pos = tstart + 28 + 49;
+    check(new_id == "5cb88b5e87be18b1838af9510d3419ea00c6cccb" && replaced_file.size() > payload_pos + 64 &&
+          bytes_to_hex(std::span(replaced_file).subspan(payload_pos + 4, 4)) == "0f530f3a" &&
+          replaced_file[payload_pos + 31] == 78, "UE header total length and independent CRC32 vector");
     const fs::path tmp2 = fs::temp_directory_path() / "vsl_payload_replaced_test.uasset";
     {
         std::ofstream ofs(tmp2, std::ios::binary | std::ios::trunc);
@@ -2075,6 +2491,123 @@ static void test_payload_index_and_data_ref_extensions() {
     check(read_payload_bytes(tmp2.string(), rp2, false, rep_out, err, &reg) && rep_out == replacement,
           "read back replaced payload bytes verbatim: " + err);
     check(reg.verify_digest(rep_out, "iohash", new_id, err), "replaced payload passes iohash verify: " + err);
+
+    const auto original_id = rp.id_hex;
+    const auto original_index = *idx_ptr;
+    const std::vector<u8> sentinel{19, 21};
+    auto reject = [&](const std::vector<u8>& input, std::string_view locator) {
+        auto dst = sentinel;
+        std::string id = "unchanged";
+        return !replace_trailer_payload(input, locator, replacement, dst, id, err) && dst == sentinel && id == "unchanged";
+    };
+    auto save = [&](const std::vector<u8>& bytes) {
+        std::ofstream stream(tmp, std::ios::binary | std::ios::trunc);
+        stream.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+        stream.close();
+        check(bool(stream), "save temporary payload fixture");
+    };
+    for (const auto* locator : {"", "#", "#-0", "#+0", "# 0", "#1x", "#1", "#18446744073709551616", "xyz"}) {
+        auto kept = rp2;
+        check(!resolve_payload(original_index, locator, kept, err) && kept.id_hex == rp2.id_hex && reject(file, locator),
+              "reject invalid locator " + std::string(locator));
+    }
+    auto aliased = replaced_file;
+    check(replace_trailer_payload(aliased, new_id, raw_data, aliased, new_id, err) && aliased == file && new_id == original_id,
+          "restoring the source payload recovers the entire package, including SavedHash");
+    check(replace_trailer_payload(aliased, "#0", std::span(aliased).subspan(payload_pos + 64, rsz), aliased, new_id, err) &&
+          aliased == file && new_id == original_id, "identical aliased payload is byte-preserving");
+    auto bad = file;
+    RealPackageLayout original_layout;
+    check(inspect_real_package_layout(file, original_layout, err), "fixture layout");
+    std::copy_n(digest.begin(), 20, bad.begin() + original_layout.exports[0].serial_offset);
+    check(update_package_saved_hash(bad, original_layout) && reject(bad, "#0") && err.starts_with("payload id is referenced"),
+          "reference in package prefix prevents ID substitution");
+    for (const size_t pos : std::array<size_t, 13>{0, tstart, tstart + 8, tstart + 12, tstart + 16, tstart + 28,
+              tstart + 55, tstart + 64, tstart + 72, payload_pos + 4, payload_pos + 31, payload_pos + 64, file.size() - 1}) {
+        bad = file;
+        bad[pos] ^= 0x80;
+        check(reject(bad, "#0"), "reject damaged package, table or payload byte " + std::to_string(pos));
+    }
+    bad = file;
+    bad.pop_back();
+    check(reject(bad, "#0"), "truncated footer cannot be replaced");
+    for (const size_t pos : {payload_pos + 4, payload_pos + 64}) {
+        bad = file;
+        bad[pos] ^= 1;
+        save(bad);
+        auto bytes = sentinel;
+        check(!read_payload_bytes(tmp.string(), rp, false, bytes, err) && !read_payload_bytes(tmp.string(), rp, true, bytes, err) &&
+              bytes == sentinel, "invalid CRC or body hash cannot leak partial bytes");
+    }
+    auto set = [](std::vector<u8>& data, size_t start, auto x) { std::memcpy(data.data() + start, &x, sizeof(x)); };
+    auto version = [&](u32 ver, u8 mode) {
+        auto data = file;
+        set(data, tstart + 8, ver);
+        if (mode == 2) {
+            set(data, tstart + 48, i64(-1));
+            set(data, tstart + 56, i64(-1));
+        }
+        data[tstart + 76] = mode;
+        if (ver < 2) data.erase(data.begin() + tstart + 72, data.begin() + tstart + 76 + (ver == 0));
+        if (ver == 0) data.insert(data.begin() + tstart + 24, mode == 2 ? 0 : mode);
+        set(data, tstart + 12, u32(data.size() - tstart - 20 - fcb.size()));
+        set(data, data.size() - 12, u64(data.size() - tstart));
+        return data;
+    };
+    for (u32 ver : {0u, 1u, 2u}) {
+        auto local = version(ver, 0);
+        auto changed = local;
+        check(replace_trailer_payload(changed, "#0", replacement, changed, new_id, err) &&
+              replace_trailer_payload(changed, "#0", raw_data, changed, new_id, err) && changed == local,
+              "versioned trailer replacement and reversal");
+        for (u8 mode : {1, 2}) {
+            auto external = version(ver, mode);
+            PackageTrailerLayout parsed;
+            check(inspect_package_trailer(external, parsed, err) && parsed.payloads.size() == 1 &&
+                  parsed.payloads[0].access_mode == mode && reject(external, "#0"), "external metadata preserved, write refused");
+            save(external);
+            AssetPayloadIndex index;
+            auto copy = rp;
+            check(build_payload_index_from_file(tmp.string(), index, err) && !resolve_payload(index, original_id, copy, err),
+                  "external offsets are never local");
+            copy.access_mode = mode;
+            auto bytes = sentinel;
+            check(!read_payload_header(tmp.string(), copy, err) && !read_payload_bytes(tmp.string(), copy, true, bytes, err) &&
+                  bytes == sentinel, "direct external payload reads refused");
+        }
+    }
+    auto two = file;
+    two.insert(two.begin() + payload_pos, file.begin() + tstart + 28, file.begin() + payload_pos);
+    set(two, tstart + 12, u32(28 + 98));
+    set(two, tstart + 24, u32(2));
+    set(two, two.size() - 12, u64(two.size() - tstart));
+    PackageTrailerLayout parsed;
+    parsed.version = 77;
+    check(!inspect_package_trailer(two, parsed, err) && parsed.version == 77 && reject(two, "#0"), "duplicate payload IDs");
+    two[tstart + 77 + 19] ^= 1;
+    check(!inspect_package_trailer(two, parsed, err) && parsed.version == 77 && reject(two, "#0"), "overlapping payloads");
+    std::copy_n(replaced_file.begin() + tstart + 28, 49, two.begin() + tstart + 77);
+    set(two, tstart + 77 + 20, i64(fcb.size()));
+    two.insert(two.end() - 20, replaced_file.begin() + payload_pos, replaced_file.end() - 20);
+    set(two, tstart + 16, u64(two.size() - tstart - 126 - 20));
+    set(two, two.size() - 12, u64(two.size() - tstart));
+    check(inspect_package_trailer(two, parsed, err) && reject(two, "#0"), "replacement ID collision rejected");
+    auto pair = two;
+    check(replace_trailer_payload(pair, "#0", sentinel, pair, new_id, err) && inspect_package_trailer(pair, parsed, err) &&
+          parsed.payloads[1].offset_in_file == i64(64 + sentinel.size()) &&
+          replace_trailer_payload(pair, "#0", raw_data, pair, new_id, err) && pair == two,
+          "only subsequent local offsets move and reverse exactly");
+    auto changed_raw = raw_data;
+    changed_raw.back() ^= 1;
+    check(replace_trailer_payload(file, "#0", changed_raw, aliased, new_id, err) && aliased.size() == file.size() &&
+          std::equal(prefix.begin(), prefix.end(), aliased.begin()) && new_id != original_id, "same-length edit outside SavedHash");
+    save(aliased);
+    check(cache.get_or_build(tmp.string(), idx_ptr, err) && idx_ptr && idx_ptr->id_to_entry.contains(new_id) &&
+          !idx_ptr->id_to_entry.contains(original_id) && cache.get_or_build(tmp.string(), idx_ptr, err),
+          "cached index invalidated by changed directory even with identical SavedHash and length");
+    aliased.back() ^= 1;
+    save(aliased);
+    check(!cache.get_or_build(tmp.string(), idx_ptr, err) && !idx_ptr, "a broken footer never hits the cache");
 
     std::error_code ec;
     fs::remove(tmp, ec);
@@ -2097,10 +2630,10 @@ int main() {
     test_custom_version_gated_vsl_codec();
     test_additional_vsl_codecs_and_in_place_patching();
     test_export_hygiene_gate();
-    test_real_uasset_incremental_rewrite_and_saved_hash();
+    const auto package_prefix = test_real_uasset_incremental_rewrite_and_saved_hash();
     test_l2b_full_type_encode_bootstrap_and_dirty_manifest();
     test_atomic_write_file_and_history_pool();
-    test_payload_index_and_data_ref_extensions();
+    test_payload_index_and_data_ref_extensions(package_prefix);
 
     std::cout << "UE Asset Extension Track A tests: " << g_pass << " passed, " << g_fail << " failed\n";
     return g_fail == 0 ? 0 : 1;

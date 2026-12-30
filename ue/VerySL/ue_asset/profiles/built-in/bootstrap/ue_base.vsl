@@ -1,6 +1,18 @@
 // UE Core Base Profile
 package /ue/bootstrap/core
 
+UEAssetSource : Type {
+    kind = .decorator
+    target = [.frame]
+    fields = [ { name = "SourceBlake3", type = string, required = true } ]
+}
+
+UEInstance : Overlay {
+    base_field = "base"
+    merge = .deep
+    preserve_delta = true
+}
+
 PackageMeta : Type {
     kind = .decorator
     target = [.entry]
@@ -20,6 +32,18 @@ Export : Type {
         { name = "super_index", type = int32 }
         { name = "outer_index", type = int32 }
         { name = "obj_flags",   type = uint32 }
+    ]
+}
+
+Prop : Type {
+    kind = .decorator
+    target = [.entry]
+    fields = [
+        { name = "type",               type = string }
+        { name = "index",              type = int32 }
+        { name = "typeFromReflection", type = bool }
+        { name = "opaque",             type = bool }
+        { name = "opaqueChildren",     type = bool }
     ]
 }
 
@@ -43,6 +67,8 @@ UEPackage : Type {
         { name = "Flags",          type = uint32, dir = .in }
         { name = "Folder",         type = string, dir = .in }
         { name = "SavedHash",      type = string, dir = .in }
+        { name = "SourceBlake3",   type = string, dir = .in }
+        { name = "EditMode",       type = string, dir = .in }
         { name = "CustomVersions", type = list,   dir = .in }
     ]
 }

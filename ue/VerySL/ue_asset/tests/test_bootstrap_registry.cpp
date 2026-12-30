@@ -25,6 +25,8 @@ Snapshot : /ue/bootstrap/reflection/UEReflection {
         { Path = "/Script/Test.Base", Kind = "Class", Fields = [
             { Name = "Score", Kind = "IntProperty", ArrayDim = 2 }
             { Name = "Parts", Kind = "ArrayProperty", Element = { Name = "Parts", Kind = "StructProperty", Target = "/Script/Test.Part" } }
+        ], DeprecatedFields = [
+            { Name = "FormerPart", Kind = "ObjectProperty", Flags = "0x0000000020000000", Target = "/Script/Test.Part" }
         ], Functions = [
             { Name = "Run", WorldContext = "World", Parameters = [
                 { Name = "World", Kind = "ObjectProperty", Direction = "In", Default = "" }
@@ -160,6 +162,9 @@ void exercise() {
     require(!parsed.diags.has_errors(), "parse fixture");
     require(registry.load_snapshot(parsed.model, error), error);
     require(registry.type_count() == 5 && registry.is_a("Legacy", "Base") && !registry.is_a("Base", "Child"), "inheritance");
+    const auto inventory = registry.types();
+    require(inventory.size() == registry.type_count() && inventory.front()->path == "/Script/Other.Part" &&
+            inventory.back()->path == "/Script/Test.Part", "stable enumeration includes both qualified names");
     require(registry.super_of("Child") == "/Script/Test.Base" && !registry.find_type("Part"), "unambiguous short names");
     auto fn = registry.find_function("Child", "Do");
     require(fn && fn->parameters.size() == 2 && fn->parameters[0].default_value == "" &&
@@ -167,6 +172,9 @@ void exercise() {
     require(registry.find_function("/Script/Removed.Actor", "OldRun") == fn, "moved function");
     auto parts = registry.find_property("Child", "Parts");
     require(parts && parts->element && parts->element->target == "/Script/Test.Part", "nested property");
+    const auto* former = registry.find_serialized_property("Child", "FormerPart");
+    require(former && former->target == "/Script/Test.Part" && !registry.find_property("Base", "FormerPart") &&
+            registry.find_serialized_property("Child", "Parts") == parts, "deprecated properties are for existing tags only");
     const auto schema = export_text_property_type(*parts, registry);
     const auto array = ExportTextShape::Collection;
     std::string text;
@@ -206,6 +214,19 @@ void exercise() {
     require(first && first->value == "4" && second && second->value == "2", "element override");
     require(!registry.load_files({{engine}, {fork}, {project, project}}, error) && !error.empty(), "duplicate layer");
     for (auto bad : {"invalid = [", "S : Other { Types = [] }", "S : UEReflection { Types = 0 }",
+                     R"(S : UEReflection { Types = [{ Path = "A", Kind = "Class", Flags = "0x00000000000000080" }] })",
+                     R"(S : UEReflection { Types = [{ Path = "A", Kind = "Class", Flags = "80" }] })",
+                     R"(S : UEReflection { Types = [{ Path = "A", Kind = "Class", Fields = [
+                         { Name = "Ref", Kind = "ObjectProperty", Flags = "0x1000!" }] }] })",
+                     R"(S : UEReflection { Types = [{ Path = "A", Kind = "Class", Functions = [
+                         { Name = "Run", Flags = "0x" }] }] })",
+                     R"(S : UEReflection { Types = [{ Path = "/Script/Engine.Example_C", Kind = "Class", Functions = [
+                         { Name = "Changed__DelegateSignature", MemberGuid = "11112222333344445555666677778888" }] }] })",
+                     R"(S : UEReflection { Types = [{ Path = "/Game/Example.Example_C", Kind = "Class", Functions = [
+                         { Name = "Changed__DelegateSignature", MemberGuid = "00000000000000000000000000000000" }] }] })",
+                     R"(S : UEReflection { Types = [{ Path = "/Game/Example.Example_C", Kind = "Class", Functions = [
+                         { Name = "Changed__DelegateSignature", MemberGuid = "11112222333344445555666677778888" }
+                         { Name = "Updated__DelegateSignature", MemberGuid = "11112222333344445555666677778888" }] }] })",
                      R"(S : UEReflection { Types = [{ Path = "A", Kind = "Class", Super = "A" }] })",
                      R"(S : UEReflection { Redirects = [{ Kind = "Class", Old = "A", New = "B" } { Kind = "Class", Old = "B", New = "A" }] })",
                      R"(S : UEReflection { StructDefaults = [{ Struct = "X", Values = [{ Name = "A", Index = -1, Value = "" }] }] })",

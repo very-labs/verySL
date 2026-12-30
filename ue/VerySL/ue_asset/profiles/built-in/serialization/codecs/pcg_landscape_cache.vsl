@@ -1,0 +1,7 @@
+package /ue/codecs/pcg_landscape_cache
+using /ue/bootstrap/codec
+
+PCGLandscapeCacheTail : CodecSchema {
+    TargetClass = /Script/PCG.PCGLandscapeCache
+    Entries : CodecField { Wire = .Custom, CustomOp = ue.pcg_empty_landscape_cache }
+}

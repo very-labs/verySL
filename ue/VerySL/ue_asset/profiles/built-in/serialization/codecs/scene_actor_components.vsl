@@ -1,0 +1,44 @@
+package /ue/codecs/scene_actor_components
+using /ue/bootstrap/codec
+
+SceneComponentTail : CodecSchema {
+    TargetClass = /Script/Engine.SceneComponent
+    ExactClassOnly = true
+    UCSModifiedProperties : CodecField { Wire = .Custom, CustomOp = ue.ucs_members, When { Custom = FortniteReleaseBranch, MinCustom = 4 } }
+}
+
+BillboardComponentTail : CodecSchema {
+    TargetClass = /Script/Engine.BillboardComponent
+    ExactClassOnly = true
+    UCSModifiedProperties : CodecField { Wire = .Custom, CustomOp = ue.ucs_members, When { Custom = FortniteReleaseBranch, MinCustom = 4 } }
+}
+
+TextRenderComponentTail : CodecSchema {
+    TargetClass = /Script/Engine.TextRenderComponent
+    ExactClassOnly = true
+    UCSModifiedProperties : CodecField { Wire = .Custom, CustomOp = ue.ucs_members, When { Custom = FortniteReleaseBranch, MinCustom = 4 } }
+}
+
+ArrowComponentTail : CodecSchema {
+    TargetClass = /Script/Engine.ArrowComponent
+    ExactClassOnly = true
+    UCSModifiedProperties : CodecField { Wire = .Custom, CustomOp = ue.ucs_members, When { Custom = FortniteReleaseBranch, MinCustom = 4 } }
+}
+
+BoxComponentTail : CodecSchema {
+    TargetClass = /Script/Engine.BoxComponent
+    ExactClassOnly = true
+    UCSModifiedProperties : CodecField { Wire = .Custom, CustomOp = ue.ucs_members, When { Custom = FortniteReleaseBranch, MinCustom = 4 } }
+}
+
+CapsuleComponentTail : CodecSchema {
+    TargetClass = /Script/Engine.CapsuleComponent
+    ExactClassOnly = true
+    UCSModifiedProperties : CodecField { Wire = .Custom, CustomOp = ue.ucs_members, When { Custom = FortniteReleaseBranch, MinCustom = 4 } }
+}
+
+SplineComponentTail : CodecSchema {
+    TargetClass = /Script/Engine.SplineComponent
+    ExactClassOnly = true
+    UCSModifiedProperties : CodecField { Wire = .Custom, CustomOp = ue.ucs_members, When { Custom = FortniteReleaseBranch, MinCustom = 4 } }
+}

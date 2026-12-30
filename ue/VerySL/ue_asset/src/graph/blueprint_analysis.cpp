@@ -61,7 +61,7 @@ void BlueprintAnalysis::add_page(const std::string& package, const BlueprintGrap
                     n.class_path == "/Script/BlueprintGraph.K2Node_CallParentFunction" ? n.function_self : n.variable_self;
         for (const auto& pin : n.pins) {
             if (pin.is_null || pin.direction > 1) continue;
-            if (pin.type.category == "exec") {
+            if (pin.is_exec()) {
                 node.executable = true;
                 if (pin.direction && !connected.contains(&pin)) node.open_exit = true;
             }

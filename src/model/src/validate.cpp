@@ -159,16 +159,24 @@ struct Checker {
             }
             if (t.span != kNullId && t.span >= m.spans.size()) return fail("tail.span", id);
         }
+        for (u32 id = 1; id < m.data_refs.size(); ++id) {
+            const auto& d = m.data_refs[id];
+            if (d.locator >= m.strings.size() || d.digest_algo >= m.strings.size() || d.digest_hex >= m.strings.size())
+                return fail("data_ref.string", id);
+            if (d.params && (d.params >= m.containers.size() || m.containers[d.params].kind != ContainerKind::Paren))
+                return fail("data_ref.params", id);
+            if (d.span && d.span >= m.spans.size()) return fail("data_ref.span", id);
+        }
         for (size_t i = 0; i < m.values.size(); ++i) {
             const auto& v = m.values[i];
             const u32 idx = static_cast<u32>(i);
             if (v.span != kNullId && v.span >= m.spans.size()) return fail("value.span", idx);
+            if (v.kind == ValueKind::DataRef && (!v.payload || v.payload >= m.data_refs.size()))
+                return fail("value.data_ref", idx);
             if (v.payload == 0) continue;
             const u32 id = static_cast<u32>(v.payload);
             if (v.kind == ValueKind::String && id >= m.strings.size())
                 return fail("value.string", idx);
-            if (v.kind == ValueKind::DataRef && id >= m.data_refs.size())
-                return fail("value.data_ref", idx);
             if (v.kind == ValueKind::Container && id >= m.containers.size())
                 return fail("value.container", idx);
             if ((v.kind == ValueKind::Ref || v.kind == ValueKind::Eval) && id >= m.refs.size())
@@ -265,6 +273,8 @@ struct Checker {
         const auto& v = m.values[vid];
         if (v.kind == ValueKind::Container)
             return walk_container(static_cast<u32>(v.payload), depth);
+        if (v.kind == ValueKind::DataRef)
+            return walk_container(m.data_refs[v.payload].params, depth);
         if (v.kind == ValueKind::Entry)
             return walk_entry(static_cast<u32>(v.payload), depth + 1);
         if (v.kind == ValueKind::Mount)

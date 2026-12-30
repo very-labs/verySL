@@ -11,6 +11,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace vsl::ext::ue_asset {
@@ -18,6 +19,7 @@ namespace vsl::ext::ue_asset {
 using i32 = std::int32_t;
 
 struct PackageData;
+struct ExportEntry;
 struct CodecVersionContext {
     i32 ue4_ver = 522;
     i32 ue5_ver = 1012;
@@ -25,6 +27,8 @@ struct CodecVersionContext {
     i32 legacy_ver = -8;
     const std::vector<CustomVersionEntry>* custom_versions = nullptr;
     const PackageData* package = nullptr;
+    std::optional<bool> static_permutation{};
+    const ExportEntry* current_export = nullptr;
 
     /// Look up CustomVersion by friendly name, UE struct name, canonical GUID, or "enum:<id>".
     /// Returns -1 when absent or when no CustomVersion table is attached.
@@ -36,13 +40,16 @@ struct CodecVersionContext {
 
 struct CodecWireSpec {
     std::string kind;
-    std::vector<CodecWireSpec> children; // array: element, map: key then value
+    std::vector<CodecWireSpec> children;
+    std::vector<std::string> member_names;
 };
 
 struct CodecGuard {
     std::optional<i32> min_ue4, min_ue5, min_legacy, min_custom;
     u32 any_flags = 0;
     std::string custom, requires_custom, excludes_custom;
+    std::optional<i32> before_custom;
+    u32 no_flags = 0;
     bool matches(const CodecVersionContext& ctx) const;
 };
 
@@ -51,6 +58,7 @@ struct CodecFieldSpec {
     CodecWireSpec wire;
     CodecGuard when;
     std::string custom_op;
+    bool plan_writable = false;
 };
 
 struct CodecSchemaSpec {
@@ -58,13 +66,15 @@ struct CodecSchemaSpec {
     std::string target_class;
     std::vector<CodecFieldSpec> fields;
     bool object_guid_prefix = true; // Package dispatch only. Direct decode_tail gets payload bytes.
+    bool exact_class_only = false;
 };
 
-struct ExportEntry;
 struct TailReadResult {
-    enum class Status { Unregistered, Rejected, Decoded } status = Status::Unregistered;
+    enum class Status { Unregistered, Rejected, Decoded, Empty, GuidOnly } status = Status::Unregistered;
     std::string target, schema, fields_vsl, error;
     std::string asset_fields_vsl;
+    std::optional<bool> static_permutation{};
+    CodecVersionContext context(const PackageData&, const ExportEntry&) const;
 };
 
 struct SerializationContext {
@@ -74,6 +84,14 @@ struct SerializationContext {
         TailReadResult tail;
     };
     std::vector<Export> exports; // Same order as PackageData::exports, including empty exports.
+    std::vector<std::string> diagnostics{};
+    bool keep_exports = true;
+
+    void reset(std::size_t count) {
+        diagnostics.clear();
+        exports.clear();
+        if (keep_exports) exports.resize(count);
+    }
 };
 
 struct CodecCustomHook {
@@ -93,6 +111,7 @@ struct CodecDirectories {
 
 class CodecRegistry {
 public:
+    CodecRegistry();
     bool load_schema_text(std::string_view vsl_src, std::string& err_out);
     /// Publish the entire batch only after every layer passes validation.
     bool load_directories(const CodecDirectories& dirs, std::string& error);
@@ -101,6 +120,7 @@ public:
     void set_super_resolver(std::function<std::string(std::string_view)> resolver);
 
     const CodecSchemaSpec* find_for_class(std::string_view target_class) const;
+    std::vector<std::string> registered_classes() const;
 
     /// `tail` starts immediately after the script property block, including any UObject GUID.
     TailReadResult read_export_tail(const PackageData&, const ExportEntry&, std::span<const u8> tail, Model* model = nullptr) const;
@@ -121,13 +141,15 @@ public:
                       const CodecVersionContext&, std::vector<u8>& result, std::string& error) const;
 
 private:
-    using Slices = std::unordered_map<std::string, std::span<const u8>>;
+    struct Slices;
     bool encode_fields(std::string_view, const Model&, const CodecVersionContext&, std::vector<u8>&,
                        std::string&, const Slices*) const;
     bool decode_fields(const CodecSchemaSpec&, std::span<const u8>, const CodecVersionContext&,
                        Model&, std::string& fields, std::string& error, std::string* asset_fields = nullptr,
                        Slices* slices = nullptr) const;
     std::unordered_map<std::string, CodecSchemaSpec> by_class_;
+    std::unordered_map<std::string, CodecWireSpec> atoms_;
+    std::unordered_set<std::string> other_names_;
     std::unordered_map<std::string, CodecCustomHook> custom_hooks_;
     std::function<std::string(std::string_view)> super_resolver_;
 };

@@ -1,0 +1,12 @@
+package /ue/codecs/niagara_data_interface_texture
+using /ue/bootstrap/codec
+
+NiagaraDataInterfaceTextureTail : CodecSchema {
+    TargetClass = /Script/Niagara.NiagaraDataInterfaceTexture
+    Endian = "little"
+    StreamData : CodecField {
+        Wire = .Custom
+        CustomOp = ue.niagara.empty_texture_stream
+        When { Custom = Niagara, MinCustom = 39 }
+    }
+}

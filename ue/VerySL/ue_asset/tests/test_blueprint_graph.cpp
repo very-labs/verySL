@@ -1,9 +1,15 @@
 #include "vsl/ext/ue_asset/blueprint_graph.hpp"
 #include "vsl/ext/ue_asset/asset_index.hpp"
-#include <initializer_list>
+#include "vsl/ext/ue_asset/codec_runtime.hpp"
+#include "vsl/text/printer.hpp"
 
+#include <algorithm>
+#include <initializer_list>
 #include <iostream>
 #include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
 
 using namespace vsl::ext::ue_asset;
 using vsl::u8;
@@ -14,7 +20,8 @@ using Bytes = std::vector<u8>;
 
 enum Name : i32 {
     None, Pages, Nodes, Array, Object, X, Int, Function, Struct, MemberRef, MemberName, NameType,
-    Invoke, Execute, Exec, Data, Functions, Generated, Variables, VarName, Parent, Script, AllNodes, Internal, Active, Stale
+    Invoke, Execute, Exec, Data, Functions, Generated, Variables, VarName, Parent, Script, AllNodes, Internal, Active, Stale,
+    Entry, In, Transition, MacroExec
 };
 
 void words(Bytes& bytes, std::initializer_list<i32> values) {
@@ -44,7 +51,7 @@ void empty_text(Bytes& bytes) {
     words(bytes, {0});
 }
 
-Bytes node(i32 owner, i32 other, u8 direction, Name category = Exec, i32 parent = 0) {
+Bytes node(i32 owner, i32 other, u8 direction, Name category = Exec, i32 parent = 0, i32 branch = 0, Name pin = Execute) {
     Bytes bytes{0}, pos, member, name;
     words(pos, {-48});
     tag(bytes, X, Int, None, pos);
@@ -59,7 +66,7 @@ Bytes node(i32 owner, i32 other, u8 direction, Name category = Exec, i32 parent 
     tag(bytes, Function, Struct, MemberRef, member);
     words(bytes, {None, 0, 1, 1, 2, 3, 4});
     // Identical IDs on different nodes must still resolve through the owning export.
-    words(bytes, {1, 0, owner, 7, 2, 3, 4, owner, 7, 2, 3, 4, Execute, 0});
+    words(bytes, {1, 0, owner, 7, 2, 3, 4, owner, 7, 2, 3, 4, pin, 0});
     empty_text(bytes);
     words(bytes, {-1, 0});
     bytes.push_back(direction);
@@ -68,8 +75,9 @@ Bytes node(i32 owner, i32 other, u8 direction, Name category = Exec, i32 parent 
     words(bytes, {0, 0, 0, None, 0, 0, 0, 0, 0, 0, 0, 0});
     words(bytes, {0, 0, 0});
     empty_text(bytes);
-    words(bytes, {other != 0});
+    words(bytes, {(other != 0) + (branch != 0)});
     if (other) words(bytes, {0, other, 7, 2, 3, 4});
+    if (branch) words(bytes, {0, branch, 7, 2, 3, 4});
     words(bytes, {0, 1, 1, 0, 0, 0, 0, 0});
     return bytes;
 }
@@ -82,7 +90,8 @@ PackageData fixture() {
     pkg.names = {"None", "UbergraphPages", "Nodes", "ArrayProperty", "ObjectProperty", "NodePosX", "IntProperty",
                  "FunctionReference", "StructProperty", "MemberReference", "MemberName", "NameProperty", "Invoke",
                   "execute", "exec", "bool", "FunctionGraphs", "GeneratedClass", "NewVariables", "VarName",
-                  "MemberParent", "SimpleConstructionScript", "AllNodes", "InternalVariableName", "Active", "Stale"};
+                  "MemberParent", "SimpleConstructionScript", "AllNodes", "InternalVariableName", "Active", "Stale",
+                  "Entry", "In", "Transition", "Exec"};
     for (auto name : {"/Script/Example", "Blueprint", "EdGraph", "K2Node_CallFunction", "CustomNode"}) {
         auto& item = pkg.imports.emplace_back();
         item.object_name = name;
@@ -221,8 +230,102 @@ void declarations() {
     require(fields.contains("Active") && !fields.contains("Stale"), "only active construction nodes declare fields");
 }
 
+void projection() {
+    auto pkg = fixture();
+    pkg.imports[0].object_name = "/Script/NiagaraEditor";
+    pkg.imports[1].object_name = "Container";
+    pkg.imports[2].object_name = "NiagaraGraph";
+    pkg.exports[1].raw_tail = refs(Nodes, {4, 3, 6});
+    pkg.exports[2].raw_tail = node(3, 4, 1, Exec, 0, 6);
+    pkg.exports[5].object_name = "Branch";
+    pkg.exports[5].outer_index = 2;
+    pkg.exports[5].class_index = -5;
+    pkg.exports[5].raw_tail = node(6, 3, 0);
+    auto& unrelated = pkg.exports.emplace_back();
+    unrelated.object_name = "Unrelated";
+    unrelated.class_index = -2;
+    SerializationContext complete;
+    auto print = [&](SerializationContext& context) {
+        const auto model = export_package_to_model(pkg, {}, true, nullptr, &context);
+        require(!model.root_entries.empty(), "graph projection failed");
+        return vsl::text::print_model(model);
+    };
+    const auto all = print(complete);
+    require(complete.diagnostics.empty(), "unexpected diagnostics on empty graph or unrelated export");
+    require(all.find("Source.Outputs.execute -> [Target.Inputs.execute, Branch.Inputs.execute]") != std::string::npos, "lost fan-out");
+    pkg.exports[5].raw_tail.pop_back();
+    pkg.exports[1].raw_tail = refs(Nodes, {4, 3, 6, 99});
+    SerializationContext partial;
+    partial.keep_exports = false;
+    const auto remaining = print(partial);
+    require(partial.exports.empty(), "diagnostic-only projection copied export bytes");
+    require(remaining.find("Source.Outputs.execute -> Target.Inputs.execute") != std::string::npos &&
+            remaining.find("Branch.Inputs.execute") == std::string::npos, "incorrect partial connections");
+    for (auto expected : {"invalid Nodes reference 99", "Branch: cannot decode pins", "Source.execute: unresolved pin",
+                          "BP_Example.Actions.Branch: pins unavailable"})
+        require(std::ranges::any_of(partial.diagnostics, [&](const auto& s) { return s.find(expected) != std::string::npos; }), expected);
+
+    pkg = fixture();
+    pkg.imports[0].object_name = "/Script/Engine";
+    pkg.exports[0].raw_tail = refs(Pages, {2, 5, 99});
+    pkg.exports[5].raw_tail = refs(Nodes, {});
+    require(print(partial).find("Source.Outputs.execute -> Target.Inputs.execute") != std::string::npos, "lost blueprint link");
+    require(partial.diagnostics.size() == 1 && partial.diagnostics.front().find("invalid UbergraphPages reference 99") != std::string::npos,
+            "missing blueprint page diagnostic or stale pin errors");
+    pkg.exports[0].raw_tail = refs(Pages, {2, 5});
+    print(partial);
+    require(partial.diagnostics.empty(), "previous package diagnostics leaked into a clean export");
+}
+
+void graph_links() {
+    auto pkg = fixture();
+    std::vector<std::string> errors;
+    auto read = [&] {
+        errors.clear();
+        return read_editor_graph(pkg, 2, errors);
+    };
+    pkg.exports[2].raw_tail = node(3, 4, 1, MacroExec);
+    const auto macro = read();
+    require(errors.empty() && macro.links.size() == 1 && macro.links.front().is_exec &&
+            macro.nodes[1].pins.front().type.category == "Exec", "case-sensitive execution category");
+    pkg.names[MacroExec] = "Exec_1";
+    require(read().links.empty() && errors.size() == 1, "execution category prefix accepted");
+
+    pkg.imports[0].object_name = "/Script/AnimGraph";
+    pkg.imports[1].object_name = "Container";
+    pkg.imports[2].object_name = "AnimationStateMachineGraph";
+    pkg.imports[3].object_name = "AnimStateEntryNode";
+    pkg.imports[4].object_name = "AnimStateNode";
+    pkg.exports[2].raw_tail = node(3, 4, 1, Exec, 0, 0, Entry);
+    pkg.exports[3].raw_tail = node(4, 3, 0, Transition, 0, 0, In);
+    pkg.exports[5].raw_tail = refs(Nodes, {});
+    SerializationContext context;
+    const auto text = vsl::text::print_model(export_package_to_model(pkg, {}, true, nullptr, &context));
+    require(context.diagnostics.empty() && text.find("Source.Outputs.Entry -> Target.Inputs.In") != text.npos,
+            "missing initial animation state");
+    pkg.imports[2].object_name = "EdGraph";
+    require(read().links.empty() && errors.size() == 1, "state input accepted outside state machine");
+    pkg.imports[2].object_name = "AnimationStateMachineGraph";
+    pkg.imports[4].object_name = "OtherNode";
+    require(read().links.empty() && errors.size() == 1, "unknown state input accepted");
+
+    pkg.imports[0].object_name = "/Script/NiagaraEditor";
+    pkg.imports[2].object_name = "NiagaraGraph";
+    pkg.exports[2].raw_tail = node(3, 4, 1, Data, 0, 4);
+    pkg.exports[3].raw_tail = node(4, 3, 0, Data, 0, 3);
+    const auto repeated = vsl::text::print_model(export_package_to_model(pkg, {}, true, nullptr, &context));
+    require(context.diagnostics.size() == 1 && context.diagnostics.front().find("duplicate connection") != text.npos &&
+            repeated.find("Source.Outputs.execute -> [Target.Inputs.execute, Target.Inputs.execute]") != text.npos,
+            "lost reciprocal repeated pins");
+    pkg.exports[3].raw_tail = node(4, 3, 0, Data);
+    require(read().links.size() == 1 && errors.size() == 2 && errors.back().find("one-sided") != text.npos,
+            "unmatched repeated pin created an extra connection");
+}
+
 void test() {
     declarations();
+    projection();
+    graph_links();
     auto pkg = fixture();
     std::vector<std::string> errors;
     auto pages = extract_blueprint_graphs(pkg, errors);

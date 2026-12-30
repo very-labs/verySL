@@ -1,5 +1,7 @@
 #include "vsl/ext/ue_asset/data_block.hpp"
 #include "vsl/ext/ue_asset/package.hpp"
+#include "field_codec.hpp"
+#include "special_export.hpp"
 
 #include <array>
 #include <bit>
@@ -136,14 +138,16 @@ bool write_data_block(Value& data, std::span<const u8> bytes, std::string& error
 }
 bool read_export_properties(const PackageData& pkg, const ExportEntry& e, std::span<const u8> bytes,
                             TaggedPropertyBlock& block, std::span<const u8>& tail, std::string& error) {
-    const auto start = e.script_start_offset;
+    std::size_t start = 0;
     const auto end = e.script_end_offset ? e.script_end_offset : bytes.size();
-    if (end < start || end > bytes.size()) { error = "invalid script offsets"; return false; }
+    if (end < e.script_start_offset || end > bytes.size()) { error = "invalid script offsets"; return false; }
+    if (!detail::property_start(pkg, e, bytes.first(end), start, error)) return false;
     if (!decode_tagged_properties(pkg, bytes.subspan(start, end - start), block, error)) return false;
     if (e.script_end_offset && block.bytes_consumed != end - start) {
         error = "unexpected script property length";
         return false;
     }
+    if (pkg.reflection && pkg.summary.ue5_version < 1012) field_detail::resolve_legacy_fields(pkg, e, block);
     tail = bytes.subspan(start + block.bytes_consumed);
     return true;
 }
@@ -169,8 +173,7 @@ static bool export_data(const CodecRegistry& codecs, const PackageData& pkg, con
     const auto* codec = codecs.find_for_class(result.target);
     if (!codec) { error = "unregistered export class"; return false; }
     if (codec->object_guid_prefix && !skip_object_guid(tail)) { error = "invalid object guid prefix"; return false; }
-    const auto& s = pkg.summary;
-    CodecVersionContext ctx{s.ue4_version, s.ue5_version, s.package_flags, s.legacy_file_version, &s.custom_versions, &pkg};
+    const auto ctx = result.context(pkg, exp);
     std::vector<u8> payload;
     if (!codecs.rewrite_tail(result.target, tail, *edited, ctx, payload, error)) return false;
     bytes.resize(bytes.size() - tail.size());
@@ -222,9 +225,7 @@ bool rewrite_ue_uasset_export_tail(std::span<const u8> original_bytes,
         error = "invalid object guid prefix";
         return false;
     }
-    const auto& s = pkg.summary;
-    CodecVersionContext ctx{s.ue4_version, s.ue5_version, s.package_flags, s.legacy_file_version,
-                            &s.custom_versions, &pkg};
+    const auto ctx = result.context(pkg, exp);
     std::vector<u8> payload;
     if (!codecs.rewrite_tail(result.target, tail, edited_tail, ctx, payload, error)) return false;
     bytes.resize(bytes.size() - tail.size());

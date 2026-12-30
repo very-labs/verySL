@@ -1,0 +1,9 @@
+package /ue/codecs/world
+using /ue/bootstrap/codec
+
+WorldTail : CodecSchema {
+    TargetClass = /Script/Engine.World
+    PersistentLevel : CodecField { Wire = .Custom, CustomOp = ue.world_level }
+    ExtraReferencedObjects : CodecField { Wire = .Custom, CustomOp = ue.world_references }
+    StreamingLevels : CodecField { Wire = .Custom, CustomOp = ue.world_references }
+}

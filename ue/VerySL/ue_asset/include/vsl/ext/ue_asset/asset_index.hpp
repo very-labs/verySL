@@ -6,6 +6,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -25,6 +26,8 @@ struct AssetTarget {
     Resolution status;
 };
 struct AssetRecord {
+    enum class Declaration { Class, Struct };
+    static std::optional<Declaration> declaration(const PackageData&, const std::string& metaclass);
     std::map<i32, std::string> generated_classes;
     std::map<std::string, std::set<std::string>> functions, variables;
     std::set<std::string> incomplete_variables;
@@ -32,6 +35,7 @@ struct AssetRecord {
     std::map<std::string, std::string> parents, redirects;
     std::vector<AssetReference> references;
     std::size_t unread_properties = 0;
+    std::map<std::string, Declaration> declarations;
 };
 struct AssetMount {
     std::string root;
